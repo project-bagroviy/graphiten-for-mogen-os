@@ -446,6 +446,35 @@ window.csd.tiled > toolbarview > .top-bar > windowhandle > box > headerbar {{
     border-top-right-radius: {RADIUS_WINDOW}px;
 }}
 
+/* Лист Adw.Dialog («Сведения», «Переименовать», просмотрщик): libadwaita
+   даёт floating-sheet > sheet radius 15px, но наше правило для
+   window.csd .background (радиус 12px) перебивало его по специфичности:
+   dialog-host встроен в главное окно, и лист получал «оконный» радиус.
+   Явно задаём радиус листа с весом не меньше (0,2,1) и позже. */
+window.csd floating-sheet > sheet,
+window.csd floating-sheet > sheet.background,
+floating-sheet > sheet.background {{
+    border-radius: 16px;
+}}
+window.csd.maximized floating-sheet > sheet,
+window.csd.tiled floating-sheet > sheet {{
+    border-radius: 16px;
+}}
+
+/* Плавающая кнопка выхода из полноэкранного режима (видна только в
+   fullscreen при скрытой верхней панели). */
+button.fullscreen-exit {{
+    border-radius: 999px;
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+    background-color: alpha(#000000, 0.45);
+    color: #ffffff;
+}}
+button.fullscreen-exit:hover {{
+    background-color: alpha(#000000, 0.65);
+}}
+
 /* Полноэкранный режим: без углов, иначе в них виден рабочий стол. */
 window.is-fullscreen,
 window.is-fullscreen .background,

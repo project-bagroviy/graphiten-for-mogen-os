@@ -60,6 +60,8 @@ APP_CLASS_SIDEBAR = "app-sidebar"
 APP_CLASS_EDITOR = "app-editor"
 APP_CLASS_IDLE = "app-idle"
 APP_CLASS_FULLSCREEN = "is-fullscreen"
+# Плавающая кнопка выхода из полноэкранного режима (при скрытой панели).
+APP_CLASS_FULLSCREEN_EXIT = "fullscreen-exit"
 # Иконки кнопки полноэкранного режима (единый источник для главного окна и
 # настроек; в C — две строковые константы).
 ICON_FULLSCREEN = "view-fullscreen-symbolic"
@@ -797,6 +799,7 @@ class NotesApplication(Adw.Application):
         self.header = None
         self.delete_button = None
         self.fullscreen_button = None
+        self.fullscreen_exit_button = None
         self.title_label = None
         self.collapse_button = None
         self.toast_overlay = None
@@ -1140,6 +1143,7 @@ class NotesApplication(Adw.Application):
             self.window.unfullscreen()
         else:
             self.window.fullscreen()
+        self._update_fullscreen_exit_button()
 
     def on_toggle_fullscreen(self, action, param):
         self.toggle_fullscreen()
@@ -1919,6 +1923,7 @@ class NotesApplication(Adw.Application):
         self.header = None
         self.delete_button = None
         self.fullscreen_button = None
+        self.fullscreen_exit_button = None
         self.title_label = None
         self.collapse_button = None
         self.toast_overlay = None
@@ -2182,6 +2187,7 @@ class NotesApplication(Adw.Application):
         if self.header is None:
             return
         self.header.set_visible(bool(self.settings.show_toolbar))
+        self._update_fullscreen_exit_button()
 
     def apply_editor_width(self):
         """Поля колонки текста по пресету.
@@ -2250,15 +2256,48 @@ class NotesApplication(Adw.Application):
         self.apply_editor_width()
         self.apply_editor_text_margins()
 
+    def on_main_key_pressed(self, controller, keyval, keycode, state):
+        """Esc в полноэкранном режиме выходит из него (не закрывая окно).
+
+        В обычном режиме Esc не обрабатывается: окно не закрываем, диалоги
+        (модальные) ловят Esc сами; текстовый редактор Esc не использует.
+        """
+        if keyval == Gdk.KEY_Escape and self.window is not None:
+            if self.window.is_fullscreen():
+                self.window.unfullscreen()
+                self._update_fullscreen_exit_button()
+                return True
+        return False
+
+    def on_fullscreen_exit_clicked(self, *_args):
+        """Плавающая кнопка выхода из полноэкранного режима."""
+        if self.window is not None and self.window.is_fullscreen():
+            self.window.unfullscreen()
+            self._update_fullscreen_exit_button()
+
+    def _update_fullscreen_exit_button(self):
+        """Показать кнопку выхода только в fullscreen при скрытой шапке."""
+        button = self.fullscreen_exit_button
+        if button is None:
+            return
+        window = self.window
+        hidden_toolbar = not bool(self.settings.show_toolbar)
+        visible = (
+            window is not None
+            and window.is_fullscreen()
+            and hidden_toolbar
+        )
+        button.set_visible(visible)
+
     def on_fullscreen_clicked(self, *_args):
         self.toggle_fullscreen()
 
     def _on_fullscreen_icon_changed(self, window, _pspec):
-        if self.fullscreen_button is None:
-            return
-        self.fullscreen_button.set_icon_name(
-            ICON_FULLSCREEN_RESTORE if window.is_fullscreen() else ICON_FULLSCREEN
-        )
+        if self.fullscreen_button is not None:
+            self.fullscreen_button.set_icon_name(
+                ICON_FULLSCREEN_RESTORE if window.is_fullscreen() else ICON_FULLSCREEN
+            )
+        self._update_fullscreen_exit_button()
 
     def on_title_clicked(self, *_args):
         self.deselect_note()
@@ -2429,11 +2468,37 @@ class NotesApplication(Adw.Application):
 
         root = Adw.ToolbarView()
         root.add_top_bar(self.header)
-        root.set_content(self.sidebar_paned.widget)
+        # Область содержимого: панель + плавающая кнопка выхода из
+        # полноэкранного режима (видима только в fullscreen с СКРЫТОЙ верхней
+        # панелью — иначе кнопку в скрытой шапке не нажать).
+        content_overlay = Gtk.Overlay()
+        content_overlay.set_child(self.sidebar_paned.widget)
+        self.fullscreen_exit_button = Gtk.Button(
+            icon_name=ICON_FULLSCREEN_RESTORE,
+            tooltip_text="Выйти из полноэкранного режима (Esc / F11)",
+            css_classes=[APP_CLASS_FULLSCREEN_EXIT],
+            halign=Gtk.Align.END,
+            valign=Gtk.Align.START,
+            margin_end=14,
+            margin_top=14,
+            visible=False,
+        )
+        self.fullscreen_exit_button.connect(
+            "clicked", self.on_fullscreen_exit_clicked
+        )
+        content_overlay.add_overlay(self.fullscreen_exit_button)
+        root.set_content(content_overlay)
 
         self.toast_overlay = Adw.ToastOverlay()
         self.toast_overlay.set_child(root)
         win.set_content(self.toast_overlay)
+
+        # Esc на главном окне: в полноэкранном режиме — выйти из него
+        # (стандартный жест GNOME); в обычном режиме Esc окно НЕ закрывает
+        # и не мешает диалогам (они ловят Esc сами, как модальные).
+        key_controller = Gtk.EventControllerKey()
+        key_controller.connect("key-pressed", self.on_main_key_pressed)
+        win.add_controller(key_controller)
 
         self.update_controls()
         self.apply_editor_margins()

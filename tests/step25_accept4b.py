@@ -31,7 +31,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 gi.require_version("PangoCairo", "1.0")
-from gi.repository import GLib, Gtk  # noqa: E402
+from gi.repository import Gdk, GLib, Gtk  # noqa: E402
 
 import main as M  # noqa: E402
 import info  # noqa: E402
@@ -349,6 +349,89 @@ def main():
           "print_text_bytes" in src and "print_line_ranges" in src
           and "layout.set_text(self.print_text)" not in src)
     check("Б6 on_begin_print заполняет диапазоны строк (text_bytes)", "text_bytes = text.encode(\"utf-8\")" in src)
+
+    # ============ полный экран при скрытой панели: Esc + плавающая кнопка ============
+    # broadway не умеет настоящий fullscreen — эмулируем is_fullscreen().
+    fs_win = new_main_window(app)
+    fs_win.set_visible(False); fs_win.present(); pump(120)
+    orig_is_fs = fs_win.is_fullscreen
+    fs_win.is_fullscreen = lambda: True
+    orig_unfs = fs_win.unfullscreen
+    unfulled = []
+    def _fake_unfs():
+        unfulled.append(1)
+        fs_win.is_fullscreen = lambda: False
+    fs_win.unfullscreen = _fake_unfs
+    app.on_main_key_pressed(None, Gdk.KEY_Escape, 0, 0)  # не в fullscreen? сейчас эмулирован full
+    # (первый вызов выше уже сэмулировал fullscreen → должен был выйти)
+    pump(50)
+    check("ФС1 Esc в полноэкранном режиме выходит из него (unfullscreen вызван)",
+          bool(unfulled) and fs_win.is_fullscreen() is False,
+          f"unfulled={len(unfulled)} fs={fs_win.is_fullscreen()}")
+    # в обычном режиме Esc не обрабатывается и окно не закрывается
+    r_esc = app.on_main_key_pressed(None, Gdk.KEY_Escape, 0, 0)
+    pump(50)
+    check("ФС2 Esc в обычном режиме: не обрабатывается, окно живо",
+          r_esc is False and app.window is fs_win)
+    # плавающая кнопка: видима только при fullscreen + скрытой панели
+    fs_win.is_fullscreen = lambda: True
+    app.settings.show_toolbar = False
+    app.update_controls()
+    pump(60)
+    check("ФС3 fullscreen + панель скрыта: плавающая кнопка выхода видима",
+          app.fullscreen_exit_button is not None
+          and app.fullscreen_exit_button.get_visible()
+          and not app.header.get_visible(),
+          f"exit={app.fullscreen_exit_button.get_visible() if app.fullscreen_exit_button else None} header={app.header.get_visible()}")
+    app.fullscreen_exit_button.emit("clicked")
+    pump(60)
+    check("ФС4 клик по плавающей кнопке выходит из fullscreen и прячет её",
+          fs_win.is_fullscreen() is False and not app.fullscreen_exit_button.get_visible())
+    # с видимой панелью кнопка не показывается (кнопка есть в шапке)
+    fs_win.is_fullscreen = lambda: True
+    app.settings.show_toolbar = True
+    app.update_controls()
+    app._on_fullscreen_icon_changed(fs_win, None)
+    pump(60)
+    check("ФС5 fullscreen + панель видима: плавающая кнопка скрыта (кнопка в шапке)",
+          not app.fullscreen_exit_button.get_visible())
+    fs_win.is_fullscreen = orig_is_fs
+    fs_win.unfullscreen = orig_unfs
+    app.settings.show_toolbar = True
+    app.update_controls()
+    pump(50)
+
+    # ============ скругление листа Adw.Dialog («Сведения»/«Переименовать») ============
+    import themes as TH
+    check("ДИ1 BASE_CSS: floating-sheet > sheet радиус 16px (перебивает window.csd .background)",
+          "floating-sheet > sheet" in TH.BASE_CSS
+          and "border-radius: 16px" in TH.BASE_CSS
+          and "window.csd floating-sheet > sheet" in TH.BASE_CSS)
+    css_ok = True
+    _p = Gtk.CssProvider()
+    _errs = []
+    _p.connect("parsing-error", lambda prov, sec, err: _errs.append(err.message))
+    _p.load_from_data(TH.BASE_CSS.encode(), -1)
+    check("ДИ2 BASE_CSS парсится без ошибок (GTK CSS)", not _errs, str(_errs[:2]))
+    # реальное дерево: у листа Adw.Dialog класс background в floating-sheet;
+    # наше правило с весом (0,2,1) должно матчить sheet
+    dlg = app._build_info_dialog(app.notes.get_item(0) if app.notes.get_n_items() else M.Note("i.md", "x"))
+    dlg.present(app.window)
+    pump(200)
+    sheet = None
+    host = None
+    for w in walk(app.window):
+        t = type(w).__name__
+        if t == "AdwFloatingSheet":
+            sheet = w
+        if t == "AdwDialogHost":
+            host = w
+    check("ДИ3 Adw.Dialog: хост в окне, лист жив (floating-sheet) — правило применяется к его sheet",
+          host is not None and sheet is not None)
+    check("ДИ4 правило для листа идёт ПОСЛЕ window.csd .background (перебивает)",
+          TH.BASE_CSS.index("floating-sheet > sheet") > TH.BASE_CSS.index("window.csd .background"))
+    dlg.close()
+    pump(120)
 
     # ============ Б-8: _write_file валидация пути ============
     for bad in (os.path.join(notes, "..", "escape.md"), notes + "/../x.md",
