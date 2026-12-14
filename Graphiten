@@ -1556,6 +1556,20 @@ class NotesApplication(Adw.Application):
         # selection-changed, иначе буфер текущей заметки перезапишется.
         self._syncing_selection = False
         self._autosave_error_shown = False
+        # Идентификаторы GLib-источников (в C — поля guint + g_source_remove):
+        # автосохранение и отложенная резервная копия заметок.
+        self._autosave_source = 0
+        self._backup_source = 0
+        self._backup_started = False
+        # Просмотрщик файла: диалог, его заголовок и текст (поля приложения,
+        # а не атрибуты на чужом GObject).
+        self.viewer_dialog = None
+        self.viewer_title_label = None
+        self.viewer_text_view = None
+        # Последний запрошенный просмотрщик: побеждает последний запрос.
+        # Путь (или None, если запроса нет). В C — char *viewer_pending,
+        # сравнение в GAsyncReadyCallback.
+        self._viewer_request = None
 
         self.line_tag = None
         self._hl_active = False
@@ -1846,8 +1860,15 @@ class NotesApplication(Adw.Application):
             self.prefs_window.present()
 
     def on_export_pdf(self, action, param):
+        """Экспорт заметки в PDF через Gtk.PrintOperation.
+
+        Намеренно синхронно: GTK 4.18 при EXPORT рисует страницы только в
+        рамках run(), а смена на run_async() не убирает модальный диалог
+        файла, но добавляет владение состоянием печати после закрытия окна.
+        """
         note = self.current
         if note is None:
+            self.toast("Нет открытой заметки")
             return
         ok, error = self.save_current()
         if not ok:
@@ -1875,6 +1896,8 @@ class NotesApplication(Adw.Application):
             self.toast("Заметка экспортирована в PDF")
         elif result == Gtk.PrintOperationResult.ERROR:
             self.toast("Не удалось экспортировать в PDF")
+        # CANCELLED (и любое другое значение) — пользователь закрыл диалог:
+        # сообщать нечего.
 
     def _debug(self, message):
         """Подробность только при GRAPHITEN_DEBUG=1 (иначе тишина)."""
@@ -1911,8 +1934,9 @@ class NotesApplication(Adw.Application):
         # do_shutdown() не вызывается автоматически, вместо него connect).
         self.connect("shutdown", self.on_shutdown)
         self.load_notes()
-        self._backup_notes()
-        GLib.timeout_add_seconds(AUTOSAVE_SECONDS, self.on_autosave_timer)
+        self._autosave_source = GLib.timeout_add_seconds(
+            AUTOSAVE_SECONDS, self.on_autosave_timer
+        )
 
         self.settings.connect("notify::theme", self.on_look_changed)
         self.settings.connect("notify::font-family", self.on_look_changed)
@@ -1946,6 +1970,17 @@ class NotesApplication(Adw.Application):
         # Настройки сохраняются и при закрытии последнего окна, не только
         # через Ctrl+Q.
         self.settings.save()
+        self._stop_sources()
+        self._force_close = False
+
+    def _stop_sources(self):
+        """Снять Glib-источники приложения (в C — g_source_remove)."""
+        if self._autosave_source:
+            GLib.source_remove(self._autosave_source)
+            self._autosave_source = 0
+        if self._backup_source:
+            GLib.source_remove(self._backup_source)
+            self._backup_source = 0
 
     def on_quit(self, action, param):
         self.request_quit()
@@ -2010,6 +2045,17 @@ class NotesApplication(Adw.Application):
         self._maybe_offer_desktop_shortcut()
         self.ensure_note_open()
         self._show_load_warnings()
+        # Резервная копия — не на пути первого кадра: откладываем на idle
+        # после того, как окно оформлено и показаны предупреждения о
+        # заметках. Запускается один раз за процесс (do_open + do_activate
+        # оба приходят в _apply_window_state()).
+        if not self._backup_started:
+            self._backup_started = True
+            # PRIORITY_DEFAULT_IDLE: idle высокого приоритета (по умолчанию)
+            # обгонял бы отрисовку и построение виджетов первым кадром.
+            self._backup_source = GLib.idle_add(
+                self._backup_notes_idle, priority=GLib.PRIORITY_DEFAULT_IDLE
+            )
 
     # -------------------------------------------------- desktop integration
 
@@ -2087,17 +2133,18 @@ class NotesApplication(Adw.Application):
             pass
 
     def _backup_notes(self):
-        """Копия папки заметок перед стартом — защита от потери данных.
+        """Копия папки заметок при старте — защита от потери данных.
 
         Копируем файл за файлом: недоступность одного файла или каталога не
         должна давать громоздкое сообщение в консоль и не должна валить
-        остальной бэкап. В обычном запуске приложение молчит; подробности
-        видны только с `GRAPHITEN_DEBUG=1`.
+        остальной бэкап. Вызывается из idle после первого кадра, поэтому
+        не задерживает показ окна. В обычном запуске приложение молчит;
+        подробности видны только с `GRAPHITEN_DEBUG=1`.
         """
         source = notes_dir()
         if not os.path.isdir(source):
             return
-        # Скан в try: недоступная папка заметок не должна ронять do_startup.
+        # Скан в try: недоступная папка заметок не должна быть исключением.
         try:
             entries = list(os.scandir(source))
         except OSError as exc:
@@ -2133,6 +2180,12 @@ class NotesApplication(Adw.Application):
                 failed += 1
         if failed:
             self._debug(f"Резервная копия: не удалось скопировать файлов: {failed}")
+
+    def _backup_notes_idle(self):
+        """Idle-обёртка бэкапа: один проход и снять свой источник."""
+        self._backup_source = 0
+        self._backup_notes()
+        return GLib.SOURCE_REMOVE
 
     def on_autosave_timer(self):
         # Автосохранение через 5 секунд после последнего нажатия клавиши
@@ -3094,28 +3147,85 @@ class NotesApplication(Adw.Application):
             self.open_file_external(path)
 
     def open_text_file_viewer(self, file_path):
-        """Только чтение, с базовой разметкой Markdown и моноширинным шрифтом
-        для кода."""
-        try:
-            with open(file_path, "r", encoding="utf-8") as fh:
-                content = fh.read()
-        except (OSError, UnicodeDecodeError) as exc:
-            self.toast(f"Не удалось открыть файл: {exc}")
-            return
+        """Открыть файл в просмотрщике, прочитав его асинхронно.
 
+        Чтение идёт через `Gio.File.load_contents_async` (в C —
+        `g_file_load_contents_async` + `GAsyncReadyCallback`): большой файл
+        не задерживает главный поток. Диалог строится только после того,
+        как текст пришёл.
+        """
+        if self.window is None:
+            return
+        if not os.path.isfile(file_path):
+            self.toast(f"Файл не найден: {os.path.basename(file_path)}")
+            return
+        # Запрос при открытом просмотрщике заменяет его (содержимое и
+        # заголовок): иначе второй файл (`graphiten a.md b.md`, повторный
+        # Ctrl+O) терялся бы молча.
+        self._viewer_request = file_path
+        self._read_text_file_async(file_path, self._on_viewer_loaded)
+
+    def _read_text_file_async(self, file_path, callback):
+        """Прочитать текст файла в фоне и вернуть его в основной цикл.
+
+        `callback(file_path, content)` вызывается и при ошибке (content=None),
+        чтобы вызывающий снял свой guard; тост показывает этот же метод.
+        """
+        file = Gio.File.new_for_path(file_path)
+
+        def on_loaded(source, result):
+            try:
+                ok, data, _etag = source.load_contents_finish(result)
+            except GLib.Error as exc:
+                callback(file_path, None)
+                self.toast(f"Не удалось прочитать файл: {exc.message}")
+                return
+            if not ok:
+                callback(file_path, None)
+                return
+            # Терпимое декодирование: битая кодировка не должна скрывать текст.
+            callback(file_path, bytes(data).decode("utf-8", "replace"))
+
+        file.load_contents_async(None, on_loaded)
+
+    def _on_viewer_loaded(self, file_path, content):
+        """Текст файла прочитан: показать, если запрос ещё актуален.
+
+        Два быстрых запроса (`a.md`, затем `b.py`) завершаются в любом
+        порядке; показать нужно последний. Устаревший ответ отбрасывается.
+        """
+        if file_path != self._viewer_request:
+            return
+        self._viewer_request = None
+        if content is None or self.window is None:
+            return
+        if self.viewer_dialog is not None:
+            self._fill_viewer_dialog(file_path, content)
+        else:
+            self._build_viewer_dialog(file_path, content)
+
+    def _on_viewer_closed(self, dialog):
+        """Просмотрщик закрыт: ссылки на его виджеты больше не действительны."""
+        if self.viewer_dialog is dialog:
+            self.viewer_dialog = None
+            self.viewer_title_label = None
+            self.viewer_text_view = None
+
+    def _build_viewer_dialog(self, file_path, content):
+        """Построить и показать диалог просмотрщика с готовым текстом."""
         dialog = Adw.Dialog(content_width=900, content_height=700)
         self.viewer_dialog = dialog
+        dialog.connect("closed", self._on_viewer_closed)
 
         header_bar = Adw.HeaderBar()
         header_bar.props.show_start_title_buttons = False
         header_bar.props.show_end_title_buttons = False
-        header_bar.set_title_widget(
-            Gtk.Label(
-                label=os.path.basename(file_path),
-                css_classes=["title-3"],
-                ellipsize=Pango.EllipsizeMode.MIDDLE,
-            )
+        title_label = Gtk.Label(
+            label=os.path.basename(file_path),
+            css_classes=["title-3"],
+            ellipsize=Pango.EllipsizeMode.MIDDLE,
         )
+        header_bar.set_title_widget(title_label)
         close_button = Gtk.Button(label="Закрыть", css_classes=["flat"])
         close_button.connect("clicked", lambda *_: dialog.close())
         header_bar.pack_end(close_button)
@@ -3123,21 +3233,10 @@ class NotesApplication(Adw.Application):
         text_view = Gtk.TextView(editable=False, cursor_visible=False)
         text_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         text_view.add_css_class(APP_CLASS_REFERENCE)
-        for edge in ("left", "right"):
-            getattr(text_view, f"set_{edge}_margin")(24)
+        text_view.set_margin_start(24)
+        text_view.set_margin_end(24)
         text_view.set_top_margin(16)
         text_view.set_bottom_margin(16)
-
-        ext = os.path.splitext(file_path)[1].lower()
-        if ext in MONOSPACE_EXTS:
-            # GTK4: override_font() удалён; отдельный класс с моноширинным шрифтом.
-            text_view.add_css_class(APP_CLASS_MONO)
-
-        buffer = text_view.get_buffer()
-        if ext == ".md":
-            self._apply_markdown_tags(buffer, content)
-        else:
-            buffer.set_text(content)
 
         scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
         scrolled.set_child(text_view)
@@ -3146,7 +3245,30 @@ class NotesApplication(Adw.Application):
         toolbar.add_top_bar(header_bar)
         toolbar.set_content(scrolled)
         dialog.set_child(toolbar)
+        self.viewer_title_label = title_label
+        self.viewer_text_view = text_view
+        self._fill_viewer_dialog(file_path, content)
         dialog.present(self.window)
+
+    def _fill_viewer_dialog(self, file_path, content):
+        """Заполнить открытый просмотрщик: заголовок, моно-класс, текст."""
+        title_label = self.viewer_title_label
+        text_view = self.viewer_text_view
+        if title_label is None or text_view is None:
+            return
+        title_label.set_text(os.path.basename(file_path))
+        ext = os.path.splitext(file_path)[1].lower()
+        # GTK4: override_font() удалён; моноширинность — CSS-класс на виджете.
+        if ext in MONOSPACE_EXTS:
+            text_view.add_css_class(APP_CLASS_MONO)
+        else:
+            text_view.remove_css_class(APP_CLASS_MONO)
+        buffer = text_view.get_buffer()
+        if ext == ".md":
+            self._apply_markdown_tags(buffer, content)
+        else:
+            buffer.set_text(content)
+        buffer.place_cursor(buffer.get_start_iter())
 
     def _apply_markdown_tags(self, buffer, text):
         """Базовая разметка Markdown тегами текстового буфера.
@@ -3733,6 +3855,8 @@ class NotesApplication(Adw.Application):
         декодируем с заменой, имя попадает в `_load_warnings` — после
         появления окна показываем предупреждение, потому что при
         следующем сохранении такой текст запишется уже с U+FFFD.
+        Чтение намеренно синхронное: список заметок нужен до первого кадра,
+        а бэкап и просмотрщик вынесены из этого пути (idle / async).
         """
         directory = notes_dir()
         os.makedirs(directory, exist_ok=True)
@@ -3769,10 +3893,9 @@ class NotesApplication(Adw.Application):
             if damaged:
                 warnings.append(fname)
             self.notes.append(Note(fname, text))
-        if warnings:
-            # load_notes вызывается один раз при старте; если когда-нибудь
-            # вызовут повторно — предупреждения не должны дублироваться.
-            self._load_warnings = warnings
+        # Присваиваем всегда: повторный вызов не должен накапливать чужие
+        # предупреждения от прошлого скана.
+        self._load_warnings = warnings
         if self._load_warnings:
             self._debug("Повреждённая кодировка: " + ", ".join(self._load_warnings))
 

@@ -7,6 +7,10 @@
 
 Записи идут в хронологическом порядке, сверху — новые.
 
+- 2026-12-14 15:40 | critic2 | совет по шагу 10 (A16) coordinator2: бэкап в idle+GSource id+guard, viewer через Gio.load_contents_async (decode replace/GLib.Error/закрытие/окно None), load_notes и печать — синхронно с пометкой; тесты 5(a–d); замечания к плану 11–14 (дробление, rename/info/install дубли) | ок (совет выдан, ждём шаг)
+- 2026-12-14 16:10 | code-auditor | ротация: финальное заключение по f2ad763 — шаги 1–9 проверены (ок), дерево чистое, Graphiten/deb/установка актуальны; нерешённые замечания для шагов 10–14: _update_collapse_icon (A22–A24), rename-диалог/выделение/set_title, окно «Сведения», _load_warnings, линт-ложные срабатывания (property/Assign), lint_definitions, _restore_selection, remote open при window=None, иконка сворачивания, line_highlight_rgba("system") и др. | смена роли критика
+- 2026-12-14 15:30 | coordinator | detach_settings_window: переключатель сохраняет настройку и открытое окно настроек сразу меняет transient_for (A12) | f2ad763
+- 2026-12-14 16:02 | code-auditor | шаг 9 (A12 detach_settings_window: on_detach_switch_changed + set_transient_for на открытом окне) проверен на копии в /tmp (broadway) — ок: SwitchRow сохраняет настройку (json true/false), transient_for переключается window↔None; рекомендации: не звать present при переключении, порядок notify::active→set_setting→notify::detach-settings-window верный | f2ad763
 - 2026-12-14 15:29 | coordinator | FSM сайдбара: _want_revealed + _settle(), цель при раннем выходе, мёртвая ветка удалена (A10+A11) | 7190723
 - 2026-12-14 15:52 | code-auditor | шаг 8 (A10/A11 FSM сайдбара): SidebarSplit на broadway — реальных багов нет (E1–E6: ручное collapsed, same-direction, animate=False, прерывание в фазе A, двойной toggle); совет: одно поле _want_revealed вместо _anim_target + _settle() в финишах, полный рефактор FSM не нужен; иконка сворачивания — шаг 11 | рабочее дерево, коммит ещё не сделан
 - 2026-12-14 15:26 | coordinator | надёжное сохранение и удаление заметок: атомарная запись, (ok,err), диалог ошибки при закрытии/выходе, delete_note не трогает текущую (A5+A6) | adbd18e
