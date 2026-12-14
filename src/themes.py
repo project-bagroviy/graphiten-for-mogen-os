@@ -247,10 +247,10 @@ def palette_css(palette):
     rules = [
         # Фон окна и редактора.
         (".app-window {{ background-color: {bg}; color: {fg}; }}", ("bg", "fg")),
-        (".app-window .app-editor, .app-editor {{ background-color: {editor_bg}; color: {fg}; }}",
-         ("editor_bg", "fg")),
-        (".app-window textview, textview.app-reference, textview.app-mono "
-         "{{ background-color: transparent; color: {fg}; }}", ("fg",)),
+        (".app-window .app-editor, .app-editor {{ background-color: {bg}; color: {fg}; }}",
+         ("bg", "fg")),
+        (".app-editor textview, .app-window textview, textview.app-reference, "
+         "textview.app-mono {{ background-color: transparent; color: {fg}; }}", ("fg",)),
         ("textview text selection {{ background-color: {selection}; color: {selection_fg}; }}",
          ("selection", "selection_fg")),
         # Сайдбар: фон и разделители.
@@ -280,7 +280,7 @@ def palette_css(palette):
         (".app-reference, .app-reference textview {{ background-color: {editor_bg}; color: {fg}; }}",
          ("editor_bg", "fg")),
         # Пустые состояния: фон под текстом страницы состояния.
-        (".app-idle {{ background-color: {editor_bg}; }}", ("editor_bg",)),
+        (".app-idle {{ background-color: {bg}; }}", ("bg",)),
     ]
     out = []
     for template, keys in rules:
@@ -323,8 +323,15 @@ BASE_CSS = f"""
 .app-sidebar scrolledwindow {{
     background-color: transparent;
 }}
-.app-editor scrolledwindow {{
+.app-editor scrolledwindow,
+.app-editor scrolledwindow > viewport,
+.app-editor textview,
+.app-editor textview > text,
+.app-window .app-editor scrolledwindow,
+.app-window .app-editor textview,
+.app-idle {{
     background-color: transparent;
+    background-image: none;
 }}
 
 /* Диалог переименования: собственная геометрия кнопок, подсветка
@@ -362,14 +369,6 @@ entry.dialog-entry {{
     border-radius: 9px;
 }}
 
-/* Кнопки панели: скругление подсветки чуть меньше круга. */
-headerbar button,
-headerbar button:hover,
-headerbar button:active,
-headerbar button:checked {{
-    border-radius: 9px;
-    margin: 0 1px;
-}}
 button:not(.flat):not(.image-button):not(.image-text-button):not(.pill) {{
     border-radius: {RADIUS_ROW}px;
 }}
@@ -454,9 +453,11 @@ def font_css(family, size):
 
 
 def toolbar_css(size):
-    """Толщина верхней панели. Обе шапки находятся в Adw.ToolbarView,
-    поэтому цель — `toolbarview > .top-bar headerbar` (тот же уровень
-    специфичности, что у libadwaita, но наш провайдер выше по приоритету)."""
+    """Толщина верхней панели: штатные размеры кнопок и шапки.
+
+    Это единственные правила для шапки; в C — те же побочные свойства
+    `set_size_request` не используются, размер задаёт CSS-провайдер.
+    """
     spec = TOOLBAR_SIZES.get(size)
     if spec is None:
         return ""

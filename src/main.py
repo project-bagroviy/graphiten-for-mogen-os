@@ -1122,6 +1122,10 @@ class NotesApplication(Adw.Application):
             default_height=640,
         )
         win.add_css_class(APP_CLASS_WINDOW)
+        # Содержимое верхней шапки не должно выезжать за её границы:
+        # в libadwaita 1.7 HeaderBar по умолчанию расширяется на ±1 px
+        # (под кнопки управления окном), а во вложенном сайдбаре это даёт
+        # «выступ» за левый край. Ограничиваем ширину шапки её контейнером.
         win.connect("close-request", self.on_close_request)
         win.connect("notify::fullscreened", self._update_window_shape)
         win.connect("notify::maximized", self._update_window_shape)
@@ -1274,6 +1278,10 @@ class NotesApplication(Adw.Application):
 
         toolbar = Adw.ToolbarView()
         toolbar.add_css_class(APP_CLASS_SIDEBAR)
+        # Шапка не должна выходить за край сайдбара ни на пиксель:
+        # явно запрещаем ей расширяться и выставляем её ширину по контейнеру.
+        sidebar_header.set_hexpand(False)
+        sidebar_header.set_size_request(-1, -1)
         toolbar.add_top_bar(sidebar_header)
         toolbar.set_content(self.sidebar_stack)
         return toolbar

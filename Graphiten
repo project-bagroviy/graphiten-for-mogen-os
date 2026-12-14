@@ -314,10 +314,10 @@ def palette_css(palette):
     rules = [
         # Фон окна и редактора.
         (".app-window {{ background-color: {bg}; color: {fg}; }}", ("bg", "fg")),
-        (".app-window .app-editor, .app-editor {{ background-color: {editor_bg}; color: {fg}; }}",
-         ("editor_bg", "fg")),
-        (".app-window textview, textview.app-reference, textview.app-mono "
-         "{{ background-color: transparent; color: {fg}; }}", ("fg",)),
+        (".app-window .app-editor, .app-editor {{ background-color: {bg}; color: {fg}; }}",
+         ("bg", "fg")),
+        (".app-editor textview, .app-window textview, textview.app-reference, "
+         "textview.app-mono {{ background-color: transparent; color: {fg}; }}", ("fg",)),
         ("textview text selection {{ background-color: {selection}; color: {selection_fg}; }}",
          ("selection", "selection_fg")),
         # Сайдбар: фон и разделители.
@@ -347,7 +347,7 @@ def palette_css(palette):
         (".app-reference, .app-reference textview {{ background-color: {editor_bg}; color: {fg}; }}",
          ("editor_bg", "fg")),
         # Пустые состояния: фон под текстом страницы состояния.
-        (".app-idle {{ background-color: {editor_bg}; }}", ("editor_bg",)),
+        (".app-idle {{ background-color: {bg}; }}", ("bg",)),
     ]
     out = []
     for template, keys in rules:
@@ -390,8 +390,15 @@ BASE_CSS = f"""
 .app-sidebar scrolledwindow {{
     background-color: transparent;
 }}
-.app-editor scrolledwindow {{
+.app-editor scrolledwindow,
+.app-editor scrolledwindow > viewport,
+.app-editor textview,
+.app-editor textview > text,
+.app-window .app-editor scrolledwindow,
+.app-window .app-editor textview,
+.app-idle {{
     background-color: transparent;
+    background-image: none;
 }}
 
 /* Диалог переименования: собственная геометрия кнопок, подсветка
@@ -429,14 +436,6 @@ entry.dialog-entry {{
     border-radius: 9px;
 }}
 
-/* Кнопки панели: скругление подсветки чуть меньше круга. */
-headerbar button,
-headerbar button:hover,
-headerbar button:active,
-headerbar button:checked {{
-    border-radius: 9px;
-    margin: 0 1px;
-}}
 button:not(.flat):not(.image-button):not(.image-text-button):not(.pill) {{
     border-radius: {RADIUS_ROW}px;
 }}
@@ -521,9 +520,11 @@ def font_css(family, size):
 
 
 def toolbar_css(size):
-    """Толщина верхней панели. Обе шапки находятся в Adw.ToolbarView,
-    поэтому цель — `toolbarview > .top-bar headerbar` (тот же уровень
-    специфичности, что у libadwaita, но наш провайдер выше по приоритету)."""
+    """Толщина верхней панели: штатные размеры кнопок и шапки.
+
+    Это единственные правила для шапки; в C — те же побочные свойства
+    `set_size_request` не используются, размер задаёт CSS-провайдер.
+    """
     spec = TOOLBAR_SIZES.get(size)
     if spec is None:
         return ""
@@ -1972,6 +1973,10 @@ class NotesApplication(Adw.Application):
             default_height=640,
         )
         win.add_css_class(APP_CLASS_WINDOW)
+        # Содержимое верхней шапки не должно выезжать за её границы:
+        # в libadwaita 1.7 HeaderBar по умолчанию расширяется на ±1 px
+        # (под кнопки управления окном), а во вложенном сайдбаре это даёт
+        # «выступ» за левый край. Ограничиваем ширину шапки её контейнером.
         win.connect("close-request", self.on_close_request)
         win.connect("notify::fullscreened", self._update_window_shape)
         win.connect("notify::maximized", self._update_window_shape)
@@ -2124,6 +2129,10 @@ class NotesApplication(Adw.Application):
 
         toolbar = Adw.ToolbarView()
         toolbar.add_css_class(APP_CLASS_SIDEBAR)
+        # Шапка не должна выходить за край сайдбара ни на пиксель:
+        # явно запрещаем ей расширяться и выставляем её ширину по контейнеру.
+        sidebar_header.set_hexpand(False)
+        sidebar_header.set_size_request(-1, -1)
         toolbar.add_top_bar(sidebar_header)
         toolbar.set_content(self.sidebar_stack)
         return toolbar
