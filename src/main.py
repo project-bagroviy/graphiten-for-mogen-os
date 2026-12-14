@@ -216,8 +216,12 @@ class SidebarSplit:
     `collapsed` не используется — `Adw.NavigationSplitView` при его установке
     пересобирает дерево в NavigationView, а нашей шапке он не нужен).
     В C: структура `GraphitenSidebar` с полями `anim_from`, `anim_to`,
-    `anim_start_us`, `anim_source`, `want_revealed`, `full_width` и тот же
-    `g_timeout_add(ANIM_FRAME_MS, step)`.
+    `anim_start_us`, `anim_source` (id таймера либо handle tick-колбэка),
+    `want_revealed`, `full_width`, `tick_handle`, `tick_frames` и
+    `gtk_widget_add_tick_callback()` как основной драйвер кадров с
+    fallback-таймером `g_timeout_add(ANIM_FRAME_MS, step)` там, где
+    tick-колбэк не приходит (broadway/headless: у `GdkBroadwayDisplay`
+    кадрового клока нет).
     """
 
     def __init__(self, animation_duration=300, **kwargs):
@@ -239,6 +243,13 @@ class SidebarSplit:
         )
         self._animating = False
         self._anim_source = 0
+        # Драйверы кадров: периодический таймер (`_timer_source`, он же
+        # публичный `_anim_source`) и тик-колбэк кадрового клока
+        # (`_tick_handle`); см. `_start_animation`. `_tick_frames` — сколько
+        # тиков пришло (0 в broadway/headless — диагностика/тесты).
+        self._tick_handle = 0
+        self._timer_source = 0
+        self._tick_frames = 0
         # Целевое состояние: True — развёрнут. Единое поле-намерение:
         # get_reveal() во время анимации отвечает целью.
         self._want_revealed = True
@@ -247,7 +258,10 @@ class SidebarSplit:
         self._anim_from = 0.0
         self._anim_to = 0.0
         self._anim_t0 = 0
-        self._anim_current = float(info.SIDEBAR_WIDTH_DEFAULT)
+        # Показанная ширина: стартует с 0, а не с SIDEBAR_WIDTH_DEFAULT —
+        # фактической ширины панели до первого _apply_state ещё нет, и
+        # «уже 315» пропустило бы стартовый проход (панель оставалась 280).
+        self._anim_current = 0.0
 
     # --------------------------------------------------------------- состав
 
@@ -409,7 +423,32 @@ class SidebarSplit:
         self._set_display_width(visible)
 
     def _set_display_width(self, width):
-        """Показать панель шириной `width` (px) — окно `_clip` + редактор."""
+        """Показать панель шириной `width` (px) — окно `_clip` + редактор.
+
+        Если ширина не изменилась (с точностью до 0.01 px) — свойство не
+        трогаем: повторный кадр/тик с той же шириной не должен стоить
+        перераскладки. Финальный кадр идёт через `_set_final_width`: там
+        значение пишется ВСЕГДА (при недобранных 0.006 px до цели early-return
+        оставлял `max_sidebar_width = 0.0067…`, и окно показывало clip = 1 px
+        вместо точно 0 — 5 из 30 прогонов сворачивания). Раскладка
+        запрашивается всегда: в headless/broadway ручной проход — единственный
+        способ провести её до кадрового клока.
+        """
+        width = max(0.0, float(width))
+        if abs(width - self._anim_current) >= 0.01:
+            self._anim_current = width
+            self.widget.props.max_sidebar_width = self._anim_current
+        self._relayout_now()
+
+    def _set_final_width(self, width):
+        """Финальный кадр: записать целевую ширину без early-return.
+
+        Отдельный вход (а не флаг у `_set_display_width`) — чтобы тесты и
+        внешние обёртки над `_set_display_width` (счётчики кадров по одной
+        позиции) не ломались на лишнем аргументе; в C — тот же
+        `graphiten_sidebar_set_width(sidebar, width)` с флагом
+        `force = TRUE` либо прямое присваивание поля перед allocate.
+        """
         self._anim_current = max(0.0, float(width))
         self.widget.props.max_sidebar_width = self._anim_current
         self._relayout_now()
@@ -417,12 +456,16 @@ class SidebarSplit:
     def _relayout_now(self):
         """Принудительный layout-проход после смены `max_sidebar_width`.
 
-        В обычном окне GTK переаллоцирует на следующем кадре (frame clock).
-        В headless/broadway кадрового тика нет — без явного прохода панель
-        остаётся прежней ширины до следующего внешнего события, и анимация
-        «стоит» до конца. Проход безопасен: размеры берутся у родителя
-        (те же, что и при обычной переаллокации). В C — тот же
-        `gtk_widget_allocate()` после `gtk_widget_queue_resize()`.
+        В обычном окне GTK переаллоцирует на ближайшем кадре (frame clock
+        под тик-колбэком). В headless/broadway кадрового клока нет — кадры
+        приходят от таймера, и без явного прохода панель остаётся прежней
+        ширины до следующего внешнего события, анимация «стоит» до конца
+        (тик-колбэк там не вызывается вовсе, а кадровый клок не просит
+        перерисовки). Поэтому проход делается ВСЕГДА: в обычном окне он лишь
+        добавляет аллокацию на том же кадре (дешевле, чем пропущенный кадр);
+        в broadway — единственный способ провести раскладку до кадра. Размеры
+        берутся у родителя (те же, что и при обычной переаллокации). В C —
+        тот же `gtk_widget_allocate()` после `gtk_widget_queue_resize()`.
         """
         if self.widget.get_root() is None or self.widget.get_width() <= 0:
             return
@@ -438,42 +481,123 @@ class SidebarSplit:
         self._anim_to = float(to_width)
         self._anim_current = float(from_width)
         self._anim_t0 = GLib.get_monotonic_time()
+        self._tick_frames = 0
         self._set_display_width(self._anim_from)
-        self._anim_source = GLib.timeout_add(
+        # Драйвер кадров — один периодический таймер (ANIM_FRAME_MS = 16 мс,
+        # 60 Гц): он работает ВСЕГДА и гарантирует кадры в любой среде
+        # (broadway/headless — тоже). Публичный `_anim_source` — его id
+        # (тесты проверяют «анимация идёт ⇒ источник не 0» и снимают его).
+        self._timer_source = GLib.timeout_add(
             info.ANIM_FRAME_MS, self._anim_step
         )
+        self._anim_source = self._timer_source
+        # Сверху — эталонный GTK4-драйвер: тик-колбэк кадрового клока
+        # (в C — gtk_widget_add_tick_callback) для обычного окна. Он
+        # безвредно сосуществует с таймером: `_anim_frame` считает ширину от
+        # `GLib.get_monotonic_time`, а `_set_display_width` — no-op при той же
+        # ширине (0.01 px), поэтому «двойной» кадр в одном vblank ничего не
+        # ломает и не дублирует раскладку. В broadway тик не приходит вовсе —
+        # тогда работает только таймер.
+        self._tick_handle = self.widget.add_tick_callback(self._anim_tick)
 
     @staticmethod
     def _ease(x):
         """Smoothstep: плавные начало и конец."""
         return x * x * (3.0 - 2.0 * x)
 
-    def _anim_step(self):
-        """Один кадр анимации (в C — g_timeout_add callback)."""
+    def _anim_tick(self, widget, frame_clock):
+        """Кадр анимации от тик-колбэка (Gtk.Widget::add_tick_callback).
+
+        В C: `gboolean anim_tick(GtkWidget *, GdkFrameClock *, gpointer)`,
+        возврат `FALSE` снимает колбэк. Это ускоритель для обычного окна
+        (синхрон с vblank); таймер `_anim_step` при этом остаётся и даёт
+        кадры там, где тик-колбэк не приходит (broadway). Двойной вызов
+        безопасен: ширина считается от monotonic-времени, а повтор с той же
+        шириной (`< 0.01 px`) ничего не трогает.
+        """
+        if not self._animating:
+            return False
+        self._tick_frames += 1
+        self._anim_frame()
+        return self._animating
+
+    def _anim_frame(self):
+        """Один кадр анимации: ширина по времени (monotonic) + smoothstep."""
         # Окно могло быть уничтожено без close-request: не трогаем мёртвые
         # виджеты (в C — проверка G_IS_OBJECT/dispose снимает источник).
         if self.widget is None or self.widget.get_root() is None:
-            self._anim_source = 0
-            self._animating = False
-            return GLib.SOURCE_REMOVE
+            self._stop_animation()
+            return False
         elapsed_ms = (GLib.get_monotonic_time() - self._anim_t0) / 1000.0
         u = min(1.0, max(0.0, elapsed_ms / max(1.0, float(self._duration))))
+        if u >= 1.0:
+            # Последний кадр — точная целевая ширина (0 или полная), пишется
+            # без early-return (0.006 px до цели → clip 1).
+            self._stop_animation()
+            self._set_final_width(self._anim_to)
+            # Финальный проход ещё раз: Adw.NavigationSplitView анимирует
+            # смену sidebar_width_fraction/раскладки собственным тиком
+            # AdwTimedAnimation, который в среде без кадрового клока может
+            # «переотдать» последний промежуточный allocate уже после нашего
+            # (у последнего кадра 0.0 → clip оставался 1 px). Повторный
+            # проход на уже целевом значении гарантирует точное 0 / full.
+            self._final_relayout()
+            # Те же тики Adw могут прийти уже после ближайшего idle:
+            # подстраховываемся отложенным проходом (одноразовый idle).
+            GLib.idle_add(self._final_relayout_idle)
+            return False
         width = self._anim_from + (self._anim_to - self._anim_from) * self._ease(u)
-        if u >= 1.0:
-            width = self._anim_to
-        if u >= 1.0:
-            # Последний кадр — точная целевая ширина (0 или полная).
-            self._anim_source = 0
-            self._animating = False
-            self._set_display_width(self._anim_to)
-            return GLib.SOURCE_REMOVE
         self._set_display_width(width)
+        return True
+
+    def _final_relayout(self):
+        """Выделить панели её текущую (целевую) ширину немедленно."""
+        if self.widget is not None and self.widget.get_root() is not None \
+                and self.widget.get_width() > 0:
+            self.widget.queue_resize()
+            self.widget.allocate(
+                self.widget.get_width(), self.widget.get_height(), -1, None
+            )
+
+    def _final_relayout_idle(self):
+        """Страховка от позднего тика AdwTimedAnimation после финального кадра.
+
+        Свойство `max_sidebar_width` менялось каждый кадр; libadwaita на
+        каждое изменение запускает собственную анимацию раскладки, и её
+        последний тик может прийти уже после нашего финального allocate
+        (наблюдалось: `clip=1` при `max=0`). Одноразовый idle-проход
+        возвращает точную целевую ширину. В C — `g_idle_add`.
+        """
+        self._final_relayout()
+        return GLib.SOURCE_REMOVE
+
+    def _anim_step(self):
+        """Кадр таймера (60 Гц; в C — g_timeout_add callback).
+
+        Основной драйвер: работает и в обычном окне, и в broadway/headless
+        (где тик-колбэк не приходит). Возвращает SOURCE_CONTINUE, пока идёт
+        анимация, и SOURCE_REMOVE на последнем кадре.
+        """
+        if not self._animating:
+            self._timer_source = 0
+            return GLib.SOURCE_REMOVE
+        if not self._anim_frame():
+            self._timer_source = 0
+            self._anim_source = 0
+            return GLib.SOURCE_REMOVE
         return GLib.SOURCE_CONTINUE
 
     def _stop_animation(self):
-        if self._anim_source:
-            GLib.source_remove(self._anim_source)
-            self._anim_source = 0
+        if self._tick_handle:
+            try:
+                self.widget.remove_tick_callback(self._tick_handle)
+            except Exception:  # noqa: BLE001 — окно уже могло уйти
+                pass
+            self._tick_handle = 0
+        if self._timer_source:
+            GLib.source_remove(self._timer_source)
+            self._timer_source = 0
+        self._anim_source = 0
         self._animating = False
 
     def stop_animation(self):
@@ -2952,7 +3076,7 @@ class NotesApplication(Adw.Application):
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content.add_css_class(APP_CLASS_DIALOG_CONTENT)
-        content.set_margin_top(info.RENAME_DIALOG_PADDING_V)
+        content.set_margin_top(info.RENAME_DIALOG_TOP_PADDING)
         content.set_margin_bottom(info.RENAME_DIALOG_PADDING_V)
         content.set_margin_start(info.RENAME_DIALOG_PADDING_H)
         content.set_margin_end(info.RENAME_DIALOG_PADDING_H)
@@ -3095,6 +3219,7 @@ class NotesApplication(Adw.Application):
         group.add(self._info_row("Путь", path))
 
         page = Adw.PreferencesPage(title="Сведения")
+        page.set_margin_top(info.INFO_DIALOG_TOP_PADDING)
         page.add(group)
         toolbar = Adw.ToolbarView()
         toolbar.add_top_bar(header)

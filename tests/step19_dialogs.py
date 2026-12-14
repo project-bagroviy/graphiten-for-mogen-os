@@ -141,6 +141,10 @@ def main():
         ch = dlg.get_content_height()
         check(f"5[{theme}] content_height ≥ header+page natural (всё помещается без прокрутки)",
               ch >= header_h + page_h, f"ch={ch} header={header_h} page={page_h}")
+        # верхнее «тело»: под шапкой есть воздух (сверху страницы отступ)
+        check(f"5b[{theme}] «Сведения»: верхний отступ тела = INFO_DIALOG_TOP_PADDING",
+              page and page[0].get_margin_top() == info.INFO_DIALOG_TOP_PADDING,
+              page[0].get_margin_top() if page else None)
         check(f"6[{theme}] нет нашего ScrolledWindow (скролла нет; SW только внутри PreferencesPage)",
               find_dialog_parent_sw(dlg) == [], str([type(w).__name__ for w in find_dialog_parent_sw(dlg)]))
         win_h = win.get_height() or win.get_default_size()[1] or 640
@@ -164,7 +168,7 @@ def main():
               and path_row and len(path_row[0].get_subtitle()) <= info.INFO_VALUE_CHARS,
               f"file={file_row[0].get_subtitle()[:40] if file_row else None} path_len={len(path_row[0].get_subtitle()) if path_row else None}")
         check(f"9[{theme}] при длинном имени content_height не растёт (≈478±3) и ≤ окно-48",
-              ch2 <= 478 + 3 and ch2 <= win_h - 48, f"ch2={ch2}")
+              ch2 <= 478 + info.INFO_DIALOG_TOP_PADDING + 3 and ch2 <= win_h - 48, f"ch2={ch2}")
         close_dialog(dlg, app, "info_dialog")
         close_dialog(dlg2, app, "info_dialog")
 
@@ -220,6 +224,12 @@ def main():
               entry[0].measure(Gtk.Orientation.VERTICAL, -1)[:2] if entry else None)
         check(f"17[{theme}] content_height ≥ 150 (тело не сжато)", rd.get_content_height() >= 150,
               str(rd.get_content_height()))
+        content_boxes = [w for w in rws if type(w).__name__ == "Box" and w.has_css_class("dialog-content")]
+        check(f"17b[{theme}] «Переименовать»: верхний отступ тела = RENAME_DIALOG_TOP_PADDING (> нижнего)",
+              bool(content_boxes)
+              and content_boxes[0].get_margin_top() == info.RENAME_DIALOG_TOP_PADDING
+              and content_boxes[0].get_margin_top() > content_boxes[0].get_margin_bottom(),
+              (content_boxes[0].get_margin_top(), content_boxes[0].get_margin_bottom()) if content_boxes else None)
         if entry:
             entry[0].set_text("   ")
             pump(30)
