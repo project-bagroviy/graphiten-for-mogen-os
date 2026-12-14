@@ -1044,7 +1044,12 @@ class SidebarSplit:
         self._sidebar_page = None
         self._content_page = None
         self._sidebar_width = 315
-        self._duration = max(0, int(animation_duration))
+        # Длительность задаётся в настройках (по умолчанию 300 мс);
+        # анимация в 1.5 раза длиннее — «мягче» воспринимается.
+        self._duration = max(0, int(animation_duration)) * 1.5
+        self._animating = False
+        self._anim_source = 0
+        self._anim_restore = 315
 
     # --------------------------------------------------------------- состав
 
@@ -1088,7 +1093,8 @@ class SidebarSplit:
         # поэтому панель никогда не раздувается сильнее, а на узком окне
         # ужимается сама, не ломая раскладку.
         self.widget.props.min_sidebar_width = 0
-        self.widget.props.max_sidebar_width = self._sidebar_width
+        if not self._animating:
+            self.widget.props.max_sidebar_width = self._sidebar_width
         self.widget.props.sidebar_width_fraction = 0.6
 
     def get_displayed_width(self, window_width=0):
@@ -1101,7 +1107,7 @@ class SidebarSplit:
 
     # ---------------------------------------------------------- сворачивание
 
-    def set_reveal(self, revealed):
+    def set_reveal(self, revealed, animate=True):
         """`revealed=False` — свернуть сайдбар (виден только редактор).
 
         Место освобождается только через штатное состояние
@@ -1118,17 +1124,45 @@ class SidebarSplit:
         widget = self.widget
         if widget.props.sidebar is None:
             return
+        page = widget.props.sidebar
+        if self._duration <= 0 or not animate:
+            self._stop_animation()
+            if revealed:
+                widget.props.show_content = False
+                widget.props.collapsed = False
+            else:
+                widget.props.collapsed = True
+                widget.props.show_content = True
+            page.set_opacity(1.0)
+            widget.props.max_sidebar_width = self._sidebar_width
+            return
         if revealed:
-            # Развернуть: ПОРЯДОК ВАЖЕН. Сначала show_content=False (снимаем
-            # «показать контент»), потом collapsed=False. Обратный порядок
-            # в libadwaita 1.7 зацикливает notify::collapsed.
+            # Развернуть: сначала снять collapsed (мгновенно, штатно), затем
+            # плавно вернуть ширину от нуля до настроенной.
+            self._stop_animation()
             widget.props.show_content = False
             widget.props.collapsed = False
+            page.set_opacity(1.0)
+            widget.props.max_sidebar_width = 0
+            self._animate(self._sidebar_width, 1.0, self._finish_expand)
         else:
-            # Свернуть = показать контент без сайдбара (штатное состояние
-            # libadwaita: collapsed + show_content). Порядок обратный.
-            widget.props.collapsed = True
-            widget.props.show_content = True
+            # Свернуть: плавно ужать до «пола» содержимого и растворить,
+            # затем штатный collapsed + show_content (контент на всю ширину).
+            if widget.props.collapsed and widget.props.show_content:
+                return
+            target = self._min_sidebar_width()
+            self._animate(target, 0.0, self._finish_collapse)
+
+    def _finish_collapse(self):
+        widget = self.widget
+        widget.props.collapsed = True
+        widget.props.show_content = True
+        widget.props.max_sidebar_width = self._sidebar_width
+        self._sidebar_page.set_opacity(1.0)
+
+    def _finish_expand(self):
+        self.widget.props.max_sidebar_width = self._sidebar_width
+        self._sidebar_page.set_opacity(1.0)
 
     def get_reveal(self):
         """Виден ли сайдбар: True — панель рядом с редактором.
@@ -1142,7 +1176,68 @@ class SidebarSplit:
         return not (widget.props.collapsed and widget.props.show_content)
 
     def set_reveal_duration(self, duration):
-        self._duration = max(0, int(duration))
+        self._duration = max(0, int(duration)) * 1.5
+
+    # ------------------------------------------------------- анимация
+
+    def _min_sidebar_width(self):
+        """Ниже этого «пола» сайдбар не ужать: ширина его содержимого."""
+        page = self._sidebar_page
+        if page is None:
+            return 0
+        child = page.get_child()
+        if child is None:
+            return 0
+        # measure() возвращает 4 значения: minimum, natural и baseline-ы.
+        measured = child.measure(Gtk.Orientation.HORIZONTAL, -1)
+        natural = measured[1]
+        return max(0, int(natural))
+
+    def _stop_animation(self):
+        if self._anim_source:
+            GLib.source_remove(self._anim_source)
+            self._anim_source = 0
+        self._animating = False
+
+    def _animate(self, to_width, to_opacity, on_done):
+        """Анимация ширины сайдбара и прозрачности за _duration, 60 fps.
+
+        Ширина меняется кадрами по `max_sidebar_width`, прозрачность —
+        `opacity`. Всё через штатные свойства, без обходных CSS-трюков:
+        в C это тот же таймер `g_timeout_add(16, ...)` и те же сеттеры.
+
+        Кривая — smoothstep (3t² − 2t³): плавные начало и конец, нет
+        резкого старта и «шлепка» в конце.
+        """
+        self._stop_animation()
+        page = self._sidebar_page
+        if page is None:
+            return
+        widget = self.widget
+        start_width = widget.props.max_sidebar_width
+        start_opacity = page.get_opacity()
+        duration_ms = max(1.0, float(self._duration))
+        clock = {"t0": GLib.get_monotonic_time()}
+
+        def step():
+            # Чтение фактической ширины даёт ход, но расчёт — от времени:
+            # если кадр опоздал, следующий сразу догоняет кривую.
+            elapsed_ms = (GLib.get_monotonic_time() - clock["t0"]) / 1000.0
+            u = min(1.0, elapsed_ms / duration_ms)
+            eased = u * u * (3.0 - 2.0 * u)
+            width = start_width + (to_width - start_width) * eased
+            opacity = start_opacity + (to_opacity - start_opacity) * eased
+            widget.props.max_sidebar_width = width
+            page.set_opacity(opacity)
+            if u >= 1.0:
+                self._anim_source = 0
+                self._animating = False
+                on_done()
+                return False
+            return True
+
+        self._animating = True
+        self._anim_source = GLib.timeout_add(16, step)
 
     def is_collapsed(self):
         return self.widget.props.collapsed
@@ -1630,7 +1725,8 @@ class NotesApplication(Adw.Application):
         )
         self.apply_editor_width()
         self.update_line_highlight()
-        self.apply_collapsed()
+        # Начальное состояние — мгновенно, без анимации разворота при старте.
+        self.apply_collapsed(animate=False)
         self.apply_sidebar_width()
         self._maybe_offer_desktop_shortcut()
         self.ensure_note_open()
@@ -1865,10 +1961,12 @@ class NotesApplication(Adw.Application):
             else "go-previous-symbolic"
         )
 
-    def apply_collapsed(self):
+    def apply_collapsed(self, animate=True):
         if self.sidebar_paned is None:
             return
-        self.sidebar_paned.set_reveal(not self.settings.sidebar_collapsed)
+        self.sidebar_paned.set_reveal(
+            not self.settings.sidebar_collapsed, animate=animate
+        )
         self._update_collapse_icon()
 
     def update_controls(self):
@@ -2093,7 +2191,7 @@ class NotesApplication(Adw.Application):
         self.update_controls()
         self.apply_editor_margins()
         self.apply_line_tag_color()
-        self.apply_collapsed()
+        self.apply_collapsed(animate=False)
 
     def build_sidebar(self):
         self.selection = Gtk.MultiSelection(model=self.notes)
