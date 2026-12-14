@@ -2258,17 +2258,22 @@ class NotesApplication(Adw.Application):
         note.modified = True
         if note is self.current:
             self.loading = True
-            # Курсор и выделение сохраняются: переименование не должно
-            # отбрасывать пользователя в начало текста.
-            mark = self.buffer.get_mark("rename-position")
-            if mark is None:
-                self.buffer.create_mark("rename-position", self.buffer.get_insert(), True)
-            start = self.buffer.get_start_iter()
-            end = self.buffer.get_end_iter()
-            self.buffer.delete(start, end)
-            self.buffer.insert(start, note.text)
-            self.buffer.place_cursor(self.buffer.get_mark("rename-position"))
-            self.loading = False
+            try:
+                # Курсор сохраняется: переименование не должно отбрасывать
+                # пользователя в начало текста. Позиция снимается с
+                # текущего итератора, а не через TextMark: create_mark/
+                # place_cursor в PyGObject требуют TextIter.
+                insert = self.buffer.get_iter_at_mark(self.buffer.get_insert())
+                offset = insert.get_offset()
+                start = self.buffer.get_start_iter()
+                end = self.buffer.get_end_iter()
+                self.buffer.delete(start, end)
+                self.buffer.insert(start, note.text)
+                # Текст мог стать короче — ограничиваем offset длиной.
+                offset = min(offset, self.buffer.get_char_count())
+                self.buffer.place_cursor(self.buffer.get_iter_at_offset(offset))
+            finally:
+                self.loading = False
             # Без отметки правки: текст уже совпадает с note.text.
             note.modified = False
         self.save_note(note)
