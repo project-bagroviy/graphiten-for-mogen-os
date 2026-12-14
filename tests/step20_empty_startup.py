@@ -74,13 +74,19 @@ def main():
     win = app.window
     win.set_default_size(1000, 640)
     win.set_visible(False); win.present(); pump(30); win.set_visible(False); pump(80)
-    check("1 старт с пустой папкой: сайдбар сразу показывает «empty»",
-          app.sidebar_stack.get_visible_child_name() == "empty",
+    # Пожелание пользователя: подсказки в сайдбаре нет — при 0 заметках
+    # сайдбар просто пуст (страница "list" без элементов); приглашение
+    # «Нет заметок / Создать заметку» — только в центре редактора.
+    check("1 старт с пустой папкой: сайдбар — пустой список (list), без «Пока пусто»",
+          app.sidebar_stack.get_visible_child_name() == "list"
+          and not any(type(w).__name__ == "StatusPage" for w in walk(app.sidebar_toolbar)),
           str(app.sidebar_stack.get_visible_child_name()))
-    pages = [w for w in walk(app.sidebar_stack) if type(w).__name__ == "StatusPage"]
-    desc = pages[0].get_description() if pages else ""
-    check("2 «Пока пусто»: описание про кнопку «Новая заметка» (не «+»)",
-          "Новая заметка" in desc and "«+»" not in desc, repr(desc))
+    pages = [w for w in walk(app.stack) if type(w).__name__ == "StatusPage"]
+    titles = [p.get_title() for p in pages]
+    descs = [p.get_description() for p in pages]
+    check("2 центр: «Нет заметок» / «Создайте новую заметку…» (приглашение только здесь)",
+          "Нет заметок" in titles and any("Создайте" in d for d in descs),
+          f"{titles} / {descs}")
     src_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "main.py")
     if os.environ.get("GRAPHITEN_TEST_SRC"):
         src_path = os.path.join(os.environ["GRAPHITEN_TEST_SRC"], "main.py")

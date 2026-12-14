@@ -242,9 +242,10 @@ def main():
     app.switch_to(None)
     pump(150)
     relayout(app)
-    check("16 без заметок: stack показывает «empty» (редактор не активен), счётчик пуст",
-          app.stack.get_visible_child_name() == "empty" and status.get_text() == "",
-          f"stack={app.stack.get_visible_child_name()} status={status.get_text()!r}")
+    check("16 без заметок: stack показывает «empty» (редактор не активен), счётчик пуст; сайдбар — пустой список",
+          app.stack.get_visible_child_name() == "empty" and status.get_text() == ""
+          and app.sidebar_stack.get_visible_child_name() == "list",
+          f"stack={app.stack.get_visible_child_name()} sidebar={app.sidebar_stack.get_visible_child_name()} status={status.get_text()!r}")
 
     # ---------- А2: полоса под шапкой (1 px, чёрная, статичная) ----------
     # Линия — border-bottom главной шапки (CSS-класс app-main-header в

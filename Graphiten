@@ -3358,23 +3358,16 @@ class NotesApplication(Adw.Application):
         scrolled.set_margin_end(4)
         scrolled.set_child(list_view)
 
-        empty_page = Adw.StatusPage(
-            icon_name="document-new-symbolic",
-            title="Пока пусто",
-            description="Создайте первую заметку кнопкой «Новая заметка» "
-                        "в верхней панели (Ctrl+N)",
-        )
-
+        # При пустом списке сайдбар остаётся просто пустым: подсказка «Пока
+        # пусто» из него убрана (пользователь: «зачем такая подсказка в
+        # сайдбаре? типа их две, мешает») — приглашение «Нет заметок /
+        # Создать заметку» живёт только в центре редактора (stack "empty").
+        # Стек оставлен с единственной страницей "list", чтобы `sidebar_stack`
+        # и `on_store_changed`/тесты работали единообразно.
         self.sidebar_stack = Gtk.Stack(
             transition_type=Gtk.StackTransitionType.CROSSFADE
         )
         self.sidebar_stack.add_named(scrolled, "list")
-        self.sidebar_stack.add_named(empty_page, "empty")
-        # При старте с пустой папкой on_store_changed не вызывается (стор не
-        # менялся) — показываем «Пока пусто» сразу.
-        self.sidebar_stack.set_visible_child_name(
-            "empty" if self.notes.get_n_items() == 0 else "list"
-        )
 
         sidebar_header = Adw.HeaderBar()
         sidebar_header.props.show_back_button = False
@@ -4119,8 +4112,9 @@ class NotesApplication(Adw.Application):
         # без окна обновлять нечего.
         if self.sidebar_stack is None or self._loading_notes:
             return
-        name = "list" if store.get_n_items() > 0 else "empty"
-        self.sidebar_stack.set_visible_child_name(name)
+        # Сайдбар всегда показывает список (пустой список = пусто; подсказки
+        # в сайдбаре нет — она только в центре редактора).
+        self.sidebar_stack.set_visible_child_name("list")
         if store.get_n_items() == 0:
             self.switch_to(None)
         elif self.current is None and added > 0:

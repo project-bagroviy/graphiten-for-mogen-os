@@ -156,10 +156,14 @@ def main():
     # пустые состояния
     app.notes.remove_all()
     pump(50)
-    check("1i пустой список: sidebar показывает «empty», редактор — «empty»",
-          app.sidebar_stack.get_visible_child_name() == "empty"
+    # Пожелание пользователя: подсказка из сайдбара убрана (при пустом
+    # списке сайдбар просто пуст — только список); приглашение — в центре.
+    check("1i пустой список: сайдбар — пустой список (list), редактор — «empty»",
+          app.sidebar_stack.get_visible_child_name() == "list"
           and app.stack.get_visible_child_name() == "empty",
           f"{app.sidebar_stack.get_visible_child_name()} / {app.stack.get_visible_child_name()}")
+    check("1i2 в сайдбаре нет StatusPage «Пока пусто» (подсказка только в центре)",
+          not any(type(w).__name__ == "StatusPage" for w in walk(app.sidebar_toolbar)))
     n0 = M.Note("z.md", "# Заголовок заметки\nвторая строка\nтретья")
     app.notes.insert(0, n0)
     pump(50)
