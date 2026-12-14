@@ -24,6 +24,8 @@ gi.require_version("Adw", "1")
 
 from gi.repository import Adw, Gdk, GLib, Gtk
 
+from info import LINE_HIGHLIGHT_FALLBACK
+
 # --------------------------------------------------------------------------
 # Палитра. None (или отсутствующий ключ) означает «не переопределять»:
 # тогда цвет остаётся системным, из libadwaita.
@@ -538,8 +540,13 @@ class ThemeManager:
 # CSS. Переживает смену темы, потому что цвет берётся из той же палитры.
 # --------------------------------------------------------------------------
 def line_highlight_rgba(theme_id):
+    """Цвет подсветки текущей строки из палитры темы.
+
+    У темы System (и у неизвестной) палитры нет — вместо прозрачного
+    «невидимого» цвета берём нейтральный полупрозрачный серый, который
+    читается и на светлом, и на тёмном фоне.
+    """
     rgba = Gdk.RGBA()
     value = get_theme(theme_id)["palette"].get("line_hl")
-    if value:
-        rgba.parse(value)
+    rgba.parse(value or LINE_HIGHLIGHT_FALLBACK)
     return rgba

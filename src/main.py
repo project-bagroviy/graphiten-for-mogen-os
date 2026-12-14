@@ -79,7 +79,7 @@ def editor_column_margins(width, preset, margins):
     if width <= 0:
         return 0
     fraction = EDITOR_WIDTH_FRACTIONS.get(preset, 1.0)
-    filler = 12 if margins else 0
+    filler = info.EDITOR_MARGIN_INNER if margins else 0
     span = max(0, width - 2 * filler)
     return max(0, int(round((1.0 - fraction) / 2.0 * span)))
 
@@ -192,10 +192,12 @@ class SidebarSplit:
         self.widget = Adw.NavigationSplitView(**kwargs)
         self._sidebar_page = None
         self._content_page = None
-        self._sidebar_width = 315
+        self._sidebar_width = info.SIDEBAR_WIDTH_DEFAULT
         # Длительность задаётся в настройках (по умолчанию 300 мс);
-        # анимация в 1.5 раза длиннее — «мягче» воспринимается.
-        self._duration = max(0, int(animation_duration)) * 1.5
+        # анимация в ANIM_DURATION_FACTOR раза длиннее — «мягче».
+        self._duration = (
+            max(0, int(animation_duration)) * info.ANIM_DURATION_FACTOR
+        )
         self._animating = False
         self._anim_source = 0
         # Целевое состояние сайдбара: True — развёрнут, False — свёрнут.
@@ -252,7 +254,7 @@ class SidebarSplit:
         self.widget.props.min_sidebar_width = 0
         if not self._animating:
             self.widget.props.max_sidebar_width = self._sidebar_width
-        self.widget.props.sidebar_width_fraction = 0.6
+        self.widget.props.sidebar_width_fraction = info.SIDEBAR_WIDTH_FRACTION
 
     def get_displayed_width(self, window_width=0):
         width = self._sidebar_width
@@ -260,7 +262,7 @@ class SidebarSplit:
             window_width = self.widget.get_root().get_width()
         if window_width <= 0:
             return width
-        return min(width, max(0, window_width - 240))
+        return min(width, max(0, window_width - info.SIDEBAR_MIN_GAP))
 
     # ---------------------------------------------------------- сворачивание
 
@@ -396,7 +398,9 @@ class SidebarSplit:
         return not (widget.props.collapsed and widget.props.show_content)
 
     def set_reveal_duration(self, duration):
-        self._duration = max(0, int(duration)) * 1.5
+        self._duration = (
+            max(0, int(duration)) * info.ANIM_DURATION_FACTOR
+        )
 
     # ------------------------------------------------------- анимация
 
@@ -420,6 +424,10 @@ class SidebarSplit:
         if minimum > 0:
             self._floor_cache = minimum
         return self._floor_cache
+
+    def invalidate_floor(self):
+        """Сбросить кэш «пола» панели (смена темы/шрифта/стороны/тулбара)."""
+        self._floor_cache = 0
 
     def _current_width(self):
         """Ширина панели, от которой начинать анимацию.
@@ -535,7 +543,7 @@ class SidebarSplit:
                 return False
             return True
 
-        self._anim_source = GLib.timeout_add(16, step)
+        self._anim_source = GLib.timeout_add(info.ANIM_FRAME_MS, step)
 
     def is_collapsed(self):
         return self.widget.props.collapsed
@@ -1072,7 +1080,7 @@ class NotesApplication(Adw.Application):
         # Управляющие символы — в пробел, чтобы слова не слипались.
         name = re.sub(r"[\x00-\x1f]+", " ", name)
         name = " ".join(name.split()).strip(" .")
-        name = name[:80].rstrip(" .")
+        name = name[: info.EXPORT_NAME_MAX].rstrip(" .")
         return name or "заметка"
 
     # ------------------------------------------------------------- lifecycle
@@ -1212,9 +1220,7 @@ class NotesApplication(Adw.Application):
         """При первом запуске установленной (deb) версии предлагает ярлык."""
         if not os.environ.get("GRAPHITEN_INSTALLED"):
             return
-        marker = os.path.expanduser(
-            "~/.config/mogged_notes/.desktop_shortcut_done"
-        )
+        marker = info.shortcut_marker()
         if os.path.exists(marker):
             return
         desktop_dir = GLib.get_user_special_dir(
@@ -1463,8 +1469,12 @@ class NotesApplication(Adw.Application):
             self.settings.toolbar_size,
         )
         self.apply_line_tag_color()
+        if self.sidebar_paned is not None:
+            self.sidebar_paned.invalidate_floor()
 
     def on_sidebar_position_changed(self, obj, pspec):
+        if self.sidebar_paned is not None:
+            self.sidebar_paned.invalidate_floor()
         self.apply_sidebar_position()
 
     def on_sidebar_width_changed(self, obj, pspec):
@@ -1624,8 +1634,8 @@ class NotesApplication(Adw.Application):
     def apply_editor_margins(self):
         if self.text_view is None or self.editor_box is None:
             return
-        inner = 12 if self.settings.editor_margins else 0
-        outer = 8 if self.settings.editor_margins else 0
+        inner = info.EDITOR_MARGIN_INNER if self.settings.editor_margins else 0
+        outer = info.EDITOR_MARGIN_OUTER if self.settings.editor_margins else 0
         self.text_view.set_top_margin(inner)
         self.text_view.set_bottom_margin(inner)
         self.text_view.set_left_margin(inner)
@@ -1689,8 +1699,8 @@ class NotesApplication(Adw.Application):
         win = Adw.ApplicationWindow(
             application=self,
             title=info.APP_NAME,
-            default_width=1000,
-            default_height=640,
+            default_width=info.WINDOW_DEFAULT_WIDTH,
+            default_height=info.WINDOW_DEFAULT_HEIGHT,
         )
         win.add_css_class(APP_CLASS_WINDOW)
         # Содержимое верхней шапки не должно выезжать за её границы:
@@ -2107,8 +2117,8 @@ class NotesApplication(Adw.Application):
             application=self,
             transient_for=transient_for,
             title="Настройки",
-            default_width=680,
-            default_height=640,
+            default_width=info.PREFS_WINDOW_WIDTH,
+            default_height=info.PREFS_WINDOW_HEIGHT,
         )
         win.set_resizable(True)
         win.set_modal(False)
@@ -2382,10 +2392,10 @@ class NotesApplication(Adw.Application):
         text_view = Gtk.TextView(editable=False, cursor_visible=False)
         text_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
         text_view.add_css_class(APP_CLASS_REFERENCE)
-        text_view.set_margin_start(24)
-        text_view.set_margin_end(24)
-        text_view.set_top_margin(16)
-        text_view.set_bottom_margin(16)
+        text_view.set_margin_start(info.VIEWER_MARGIN_X)
+        text_view.set_margin_end(info.VIEWER_MARGIN_X)
+        text_view.set_top_margin(info.VIEWER_MARGIN_Y)
+        text_view.set_bottom_margin(info.VIEWER_MARGIN_Y)
 
         scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
         scrolled.set_child(text_view)

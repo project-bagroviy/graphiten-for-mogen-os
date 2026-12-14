@@ -27,15 +27,40 @@ MAX_TITLE = 37
 MAX_SNIPPET = 60
 AUTOSAVE_SECONDS = 5
 PRINT_MARGIN = 40
+# Имя файла экспорта (PDF/Сохранить как) без расширения.
+EXPORT_NAME_MAX = 80
 
 FONT_MIN, FONT_MAX = 10, 24
 SIDEBAR_MIN, SIDEBAR_MAX = 160, 620
 ANIMATION_MIN, ANIMATION_MAX = 100, 1000
+SIDEBAR_WIDTH_DEFAULT = 315
+# Минимальный зазор «окно минус сайдбар», ниже которого сайдбар ужимается.
+SIDEBAR_MIN_GAP = 240
+# Доля ширины окна, которую libadwaita отдаёт сайдбару максимум.
+SIDEBAR_WIDTH_FRACTION = 0.6
+# Длительность анимации сайдбара = настройка (мс) × множитель.
+ANIM_DURATION_FACTOR = 1.5
+# Интервал кадра анимации сайдбара, мс (в C — g_timeout_add).
+ANIM_FRAME_MS = 16
+# Поля текста редактора: внутренние (между текстом и краем) и внешние.
+EDITOR_MARGIN_INNER = 12
+EDITOR_MARGIN_OUTER = 8
+# Поля текста во встроенном просмотрщике файлов.
+VIEWER_MARGIN_X = 24
+VIEWER_MARGIN_Y = 16
+
+# Размеры окон по умолчанию.
+WINDOW_DEFAULT_WIDTH = 1000
+WINDOW_DEFAULT_HEIGHT = 640
+PREFS_WINDOW_WIDTH = 680
+PREFS_WINDOW_HEIGHT = 640
 
 # Печатные документы: всегда чёрное на белом — PDF не зависит от темы.
 PRINT_FG = (0.0, 0.0, 0.0)
 PRINT_BG = (1.0, 1.0, 1.0)
-MONO_FONT = "Monospace 11"
+# Цвет подсветки текущей строки, когда тема не задаёт свой (System и
+# неизвестная тема): полупрозрачный серый читается на обоих фонах.
+LINE_HIGHLIGHT_FALLBACK = "rgba(128, 128, 128, 0.15)"
 
 # --- Пути -------------------------------------------------------------------
 _notes_dir = None
