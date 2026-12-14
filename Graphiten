@@ -1506,6 +1506,9 @@ class NotesApplication(Adw.Application):
         self.current = None
         self.loading = False
         self.last_edit = time.monotonic()
+        # Заметки, которые не удалось прочитать как UTF-8 (показаны с
+        # заменой U+FFFD): показываем предупреждение после появления окна.
+        self._load_warnings = []
 
         self.buffer = None
         self.text_view = None
@@ -1805,9 +1808,32 @@ class NotesApplication(Adw.Application):
         elif result == Gtk.PrintOperationResult.ERROR:
             self.toast("Не удалось экспортировать в PDF")
 
+    def _debug(self, message):
+        """Подробность только при GRAPHITEN_DEBUG=1 (иначе тишина)."""
+        if os.environ.get("GRAPHITEN_DEBUG"):
+            print(message, file=sys.stderr)
+
+    def _show_load_warnings(self):
+        """Одно предупреждение о заметках с битой кодировкой (после окна)."""
+        if not self._load_warnings:
+            return
+        count = len(self._load_warnings)
+        names = ", ".join(self._load_warnings[:2])
+        suffix = f" и ещё {count - 2}" if count > 2 else ""
+        self.toast(
+            f"Повреждённая кодировка: {names}{suffix} — текст показан с заменой"
+        )
+        self._load_warnings = []
+
     def _safe_export_name(self, title):
-        name = re.sub(r'[\\/:*?"<>|]', "_", title).strip()
-        return name[:80] if name else "заметка"
+        """Имя файла из заголовка заметки: без запрещённых символов,
+        управляющих символов, хвостовых точек/пробелов; не длиннее 80."""
+        name = re.sub(r'[\\/:*?"<>|]', "_", title)
+        # Управляющие символы — в пробел, чтобы слова не слипались.
+        name = re.sub(r"[\x00-\x1f]+", " ", name)
+        name = " ".join(name.split()).strip(" .")
+        name = name[:80].rstrip(" .")
+        return name or "заметка"
 
     # ------------------------------------------------------------- lifecycle
 
@@ -1907,6 +1933,7 @@ class NotesApplication(Adw.Application):
         self.apply_sidebar_width()
         self._maybe_offer_desktop_shortcut()
         self.ensure_note_open()
+        self._show_load_warnings()
 
     # -------------------------------------------------- desktop integration
 
@@ -1994,24 +2021,42 @@ class NotesApplication(Adw.Application):
         source = notes_dir()
         if not os.path.isdir(source):
             return
-        failed = 0
-        for name in os.listdir(source):
-            path = os.path.join(source, name)
-            if not os.path.isfile(path) or not name.lower().endswith((".md", ".txt")):
+        # Скан в try: недоступная папка заметок не должна ронять do_startup.
+        try:
+            entries = list(os.scandir(source))
+        except OSError as exc:
+            self._debug(f"Резервная копия пропущена: {exc}")
+            return
+        # Тот же отбор, что в load_notes: скрытые, симлинки, каталоги и
+        # файлы с другими расширениями в бэкап не попадают.
+        candidates = []
+        for entry in entries:
+            name = entry.name
+            if name.startswith(".") or not name.lower().endswith((".md", ".txt")):
                 continue
+            try:
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                mtime = entry.stat(follow_symlinks=False).st_mtime
+            except OSError:
+                continue
+            candidates.append((mtime, name, entry.path))
+        candidates.sort(key=lambda item: (-item[0], item[1]))
+        failed = 0
+        for _mtime, name, path in candidates:
             try:
                 destination = os.path.join(backup_dir(), name)
                 if (os.path.exists(destination)
                         and os.path.getmtime(destination) >= os.path.getmtime(path)):
                     continue
                 os.makedirs(backup_dir(), exist_ok=True)
+                # Байт-в-байт: битая кодировка не должна мешать копии.
                 with open(path, "rb") as src, open(destination, "wb") as dst:
-                    dst.write(src.read())
+                    shutil.copyfileobj(src, dst)
             except OSError:
                 failed += 1
-        if failed and os.environ.get("GRAPHITEN_DEBUG"):
-            print(f"Резервная копия: не удалось скопировать файлов: {failed}",
-                  file=sys.stderr)
+        if failed:
+            self._debug(f"Резервная копия: не удалось скопировать файлов: {failed}")
 
     def on_autosave_timer(self):
         # Автосохранение через 5 секунд после последнего нажатия клавиши
@@ -3444,36 +3489,56 @@ class NotesApplication(Adw.Application):
         return None
 
     def load_notes(self):
+        """Загрузить заметки из папки заметок.
+
+        Политика одна для всех сканов: только регулярные нескрытые файлы
+        с расширением .md/.txt (симлинки и каталоги пропускаются).
+        Файл с битой кодировкой не обнуляет список: читаем байты и
+        декодируем с заменой, имя попадает в `_load_warnings` — после
+        появления окна показываем предупреждение, потому что при
+        следующем сохранении такой текст запишется уже с U+FFFD.
+        """
         directory = notes_dir()
         os.makedirs(directory, exist_ok=True)
-        entries = []
         try:
-            names = os.listdir(directory)
+            entries = list(os.scandir(directory))
         except OSError as exc:
             print(f"Не удалось прочитать папку заметок: {exc}", file=sys.stderr)
-            names = []
-        for fname in names:
-            if not fname.lower().endswith((".md", ".txt")):
-                continue
-            path = os.path.join(directory, fname)
-            if not os.path.isfile(path):
+            entries = []
+        found = []
+        for entry in entries:
+            fname = entry.name
+            if fname.startswith(".") or not fname.lower().endswith((".md", ".txt")):
                 continue
             try:
-                with open(path, "r", encoding="utf-8") as fh:
-                    text = fh.read()
-                modified = os.path.getmtime(path)
+                # Симлинки и каталоги (в т.ч. каталог с именем *.md) — мимо.
+                if not entry.is_file(follow_symlinks=False):
+                    continue
+                with open(entry.path, "rb") as fh:
+                    raw = fh.read()
+                modified = entry.stat(follow_symlinks=False).st_mtime
             except OSError:
                 continue
-            entries.append((modified, fname, text))
-        entries.sort(key=lambda entry: entry[0], reverse=True)
-        seen = set()
-        for _modified, fname, text in entries:
-            # Одинаковые имена с разным регистром на регистронезависимых ФС.
-            key = fname.lower()
-            if key in seen:
-                continue
-            seen.add(key)
+            try:
+                text = raw.decode("utf-8")
+                damaged = False
+            except UnicodeDecodeError:
+                text = raw.decode("utf-8", "replace")
+                damaged = True
+            found.append((modified, fname, text, damaged))
+        # Свежие сверху; при равном mtime — по имени (детерминизм).
+        found.sort(key=lambda item: (-item[0], item[1]))
+        warnings = []
+        for _modified, fname, text, damaged in found:
+            if damaged:
+                warnings.append(fname)
             self.notes.append(Note(fname, text))
+        if warnings:
+            # load_notes вызывается один раз при старте; если когда-нибудь
+            # вызовут повторно — предупреждения не должны дублироваться.
+            self._load_warnings = warnings
+        if self._load_warnings:
+            self._debug("Повреждённая кодировка: " + ", ".join(self._load_warnings))
 
 
 def _boot():
