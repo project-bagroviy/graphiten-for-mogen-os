@@ -9,6 +9,16 @@ import subprocess
 import sys
 import time
 
+import os as _os
+# Защита от случайного показа окон на реальном дисплее пользователя:
+# тесты вызывают present(), поэтому работают только на broadway-дисплее
+# (tests/run_all.sh поднимает свой gtk4-broadwayd). Если GDK_BACKEND не
+# broadway — тест отказывается запускаться.
+if _os.environ.get("GDK_BACKEND") != "broadway":
+    raise SystemExit(
+        "ОТКАЗ: тесты запускаются только с GDK_BACKEND=broadway "
+        "(используйте tests/run_all.sh; окна на реальном дисплее недопустимы)"
+    )
 SRC = os.environ.get("GRAPHITEN_TEST_SRC") or os.environ.get("CRITIC_SRC") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")
 sys.path.insert(0, SRC)
 os.environ["GRAPHITEN_UNIQUE"] = "0"

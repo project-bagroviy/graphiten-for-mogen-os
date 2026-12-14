@@ -13,6 +13,16 @@ import os
 import sys
 import time
 
+import os as _os
+# Защита от случайного показа окон на реальном дисплее пользователя:
+# тесты вызывают present(), поэтому работают только на broadway-дисплее
+# (tests/run_all.sh поднимает свой gtk4-broadwayd). Если GDK_BACKEND не
+# broadway — тест отказывается запускаться.
+if _os.environ.get("GDK_BACKEND") != "broadway":
+    raise SystemExit(
+        "ОТКАЗ: тесты запускаются только с GDK_BACKEND=broadway "
+        "(используйте tests/run_all.sh; окна на реальном дисплее недопустимы)"
+    )
 sys.path.insert(0, os.environ.get("GRAPHITEN_TEST_SRC", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")))
 os.environ["GRAPHITEN_UNIQUE"] = "0"
 
@@ -44,19 +54,18 @@ def pump(ms):
 def state(app):
     sp = app.sidebar_paned
     w = sp.widget
-    page = sp._sidebar_page
-    child = page.get_child()
     return {
         "reveal": sp.get_reveal(),
-        "collapsed": w.props.collapsed,
-        "show_content": w.props.show_content,
+        "want": sp._want_revealed,
         "max_w": round(float(w.props.max_sidebar_width), 1),
-        "opacity": round(page.get_opacity(), 3),
-        "child_vis": child.get_visible(),
+        "clip_w": sp._clip.get_width(),
+        "content_w": sp._content.get_width(),
+        "editor_w": sp._content_page.get_child().get_width(),
+        "collapsed": w.props.collapsed,
+        "child_vis": sp._content.get_visible(),
         "animating": sp._animating,
         "anim_source": sp._anim_source,
-        "target": sp._want_revealed,
-        "floor_cache": sp._floor_cache,
+        "cur": round(sp._anim_current, 1),
     }
 
 
@@ -71,54 +80,51 @@ def main():
     # мгновенное скрытие; цикл не запускается.
     win.present()
     pump(20)
-    win.set_visible(False)
+    win.set_visible(0 and 0) if False else win.set_visible(False)
     pump(250)
     check("окно скрыто после раскладки", not win.get_visible() and not win.get_mapped(),
           f"visible={win.get_visible()} mapped={win.get_mapped()}")
+    # для анимации в broadway нужен «замапленный» layout: показываем на 30 мс
+    win.present(); pump(30); win.set_visible(False); pump(80)
+    app.window.present(); pump(30); win.set_visible(False); pump(60)
 
     sp = app.sidebar_paned
     sp.set_reveal_duration(app.settings.sidebar_animation_duration)
     check("длительность по умолчанию 450 мс", abs(sp._duration - 450.0) < 0.01, str(sp._duration))
-    floor = sp._min_sidebar_width()
-    check("пол (measure minimum) > 0", floor > 0, f"floor={floor}")
     s0 = state(app)
-    check("старт: развёрнут (collapsed=False, show_content=False), child виден, opacity=1",
-          s0["reveal"] and not s0["collapsed"] and not s0["show_content"]
-          and s0["child_vis"] and s0["opacity"] == 1.0 and s0["max_w"] == 315.0, str(s0))
+    check("старт: развёрнут (clip=315, editor=685, content=315), child виден, без collapsed",
+          s0["reveal"] and s0["clip_w"] == 315 and s0["editor_w"] == 685
+          and s0["content_w"] == 315 and s0["child_vis"] and not s0["collapsed"], str(s0))
 
     # --- 1. Сворачивание ---
     app.set_setting("sidebar_collapsed", True)
     pump(80)
     s1 = state(app)
-    check("сворачивание: animating, target=False, get_reveal()=False (цель)",
-          s1["animating"] and s1["target"] is False and s1["reveal"] is False, str(s1))
-    check("сворачивание: ширина уменьшилась ниже 315", s1["max_w"] < 315.0,
-          f"315→{s1['max_w']}")
+    check("сворачивание: animating, get_reveal()=False (цель), ширина < 315",
+          s1["animating"] and s1["want"] is False and s1["reveal"] is False
+          and s1["clip_w"] < 315 and s1["cur"] < 315.0, str(s1))
     pump(500)
     s2 = state(app)
-    check("сворачивание завершено: collapsed+show_content, animating=False, source=0",
-          s2["collapsed"] and s2["show_content"] and not s2["animating"]
-          and s2["anim_source"] == 0, str(s2))
-    check("сворачивание завершено: max_w=315, opacity=1, child виден",
-          s2["max_w"] == 315.0 and s2["opacity"] == 1.0 and s2["child_vis"], str(s2))
+    check("сворачивание завершено: clip=0, editor=1000, animating=False, source=0",
+          s2["clip_w"] == 0 and s2["editor_w"] == 1000 and not s2["animating"]
+          and s2["anim_source"] == 0 and not s2["collapsed"], str(s2))
+    check("сворачивание завершено: содержимое панели 315 и видимо",
+          s2["content_w"] == 315 and s2["child_vis"], str(s2))
 
     # --- 2. Разворот ---
     app.set_setting("sidebar_collapsed", False)
     pump(40)
     s3 = state(app)
-    check("разворот: animating, target=True, get_reveal()=True, collapsed снят",
-          s3["animating"] and s3["target"] is True and s3["reveal"] is True
-          and not (s3["collapsed"] and s3["show_content"]), str(s3))
-    check("разворот: ширина растёт от малой (<315)", s3["max_w"] < 315.0, str(s3["max_w"]))
+    check("разворот: animating, want=True, get_reveal()=True, ширина растёт от малой",
+          s3["animating"] and s3["want"] is True and s3["reveal"] is True
+          and 0 < s3["clip_w"] < 315, str(s3))
     pump(500)
     s4 = state(app)
-    check("разворот завершён: reveal=True, collapsed=False, show_content=False, max_w=315, "
-          "child виден, opacity=1, source=0",
-          s4["reveal"] and not s4["collapsed"] and not s4["show_content"]
-          and s4["max_w"] == 315.0 and s4["child_vis"] and s4["opacity"] == 1.0
-          and s4["anim_source"] == 0, str(s4))
+    check("разворот завершён: reveal=True, clip=315, editor=685, content=315, child виден, source=0",
+          s4["reveal"] and s4["clip_w"] == 315 and s4["editor_w"] == 685
+          and s4["content_w"] == 315 and s4["child_vis"] and s4["anim_source"] == 0, str(s4))
 
-    # --- 3. Прерывание сворачивания ниже пола → разворот (A10-сценарий) ---
+    # --- 3. Прерывание сворачивания → разворот ---
     app.set_setting("sidebar_collapsed", True)
     pump(300)
     sm = state(app)
@@ -126,22 +132,21 @@ def main():
     app.set_setting("sidebar_collapsed", False)
     pump(600)
     s5 = state(app)
-    check("прерывание сворачивания (ниже пола) → разворот: reveal=True, child виден, "
-          "opacity=1, max_w=315",
-          s5["reveal"] and not s5["collapsed"] and not s5["show_content"]
-          and s5["child_vis"] and s5["opacity"] == 1.0 and s5["max_w"] == 315.0, str(s5))
+    check("прерывание сворачивания → разворот: reveal=True, clip=315, child виден, не collapsed",
+          s5["reveal"] and s5["clip_w"] == 315 and s5["child_vis"] and not s5["collapsed"]
+          and not s5["animating"], str(s5))
 
     # --- 4. Двойной F9 (toggle) подряд ---
     app.toggle_sidebar()   # развёрнут → сворачиваем
     pump(120)
     sA = state(app)
-    check("toggle#1: идёт сворачивание (target=False)", sA["target"] is False and sA["animating"], str(sA))
+    check("toggle#1: идёт сворачивание (want=False, animating)", sA["want"] is False and sA["animating"], str(sA))
     app.toggle_sidebar()   # отмена → разворот
     pump(600)
     sB = state(app)
-    check("toggle#2 через 120 мс: отмена → снова развёрнут",
-          sB["reveal"] and not sB["collapsed"] and sB["child_vis"]
-          and sB["opacity"] == 1.0 and sB["max_w"] == 315.0, str(sB))
+    check("toggle#2 через 120 мс: отмена → снова развёрнут (clip=315, editor=685)",
+          sB["reveal"] and sB["clip_w"] == 315 and sB["editor_w"] == 685
+          and sB["child_vis"] and not sB["animating"], str(sB))
 
     # --- 5. Повторный set_reveal в ту же сторону не перезапускает анимацию ---
     sp.set_reveal(False)
@@ -153,7 +158,8 @@ def main():
           f"{src_before}→{sp._anim_source}")
     pump(500)
     sC = state(app)
-    check("после сворачивания: collapsed=True", sC["collapsed"] and sC["show_content"], str(sC))
+    check("после сворачивания: clip=0, editor=1000 (свёрнутое = ширина 0, без collapsed)",
+          sC["clip_w"] == 0 and sC["editor_w"] == 1000 and not sC["collapsed"], str(sC))
     check("окно не показано после сценариев 1–5", not win.get_visible() and not win.get_mapped(),
           f"visible={win.get_visible()} mapped={win.get_mapped()}")
 
@@ -164,9 +170,9 @@ def main():
     pump(600)
     app.apply_collapsed(animate=False)
     sD = state(app)
-    check("apply_collapsed(animate=False): collapsed=True, без анимации, child виден",
-          sD["collapsed"] and sD["show_content"] and not sD["animating"]
-          and sD["child_vis"] and sD["opacity"] == 1.0, str(sD))
+    check("apply_collapsed(animate=False): clip=0, без анимации, child виден",
+          sD["clip_w"] == 0 and not sD["animating"] and sD["child_vis"]
+          and not sD["collapsed"], str(sD))
     app.set_setting("sidebar_collapsed", False)
     pump(600)
 
@@ -194,23 +200,12 @@ def main():
     check("окно не показано (итог)", not win.get_visible() and not win.get_mapped(),
           f"visible={win.get_visible()} mapped={win.get_mapped()}")
 
-
-    # --- 8. stop_animation ниже пола → _finish_expand возвращает child ---
-    app.set_setting("sidebar_collapsed", True)
-    pump(600)  # свёрнут
-    app.set_setting("sidebar_collapsed", False)
-    pump(60)   # разворот идёт, ширина ниже пола, child скрыт
-    mid = state(app)
-    check("разворот до stop: child скрыт ниже пола", mid["child_vis"] is False and mid["animating"], str(mid))
-    sp.stop_animation()
-    sp._finish_expand()
-    sF = state(app)
-    check("_finish_expand после stop: child виден, reveal=True, collapsed=False",
-          sF["child_vis"] and sF["reveal"] and not sF["collapsed"] and not sF["show_content"], str(sF))
-
     src = open(os.path.join(os.environ.get("GRAPHITEN_TEST_SRC") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"), "main.py"), encoding="utf-8").read()
     check("connect('destroy') есть в build_window",
           'win.connect("destroy", self.on_window_destroy)' in src)
+    check("в SidebarSplit нет старой механики 'пола' (_floor_cache/_min_sidebar_width/_settle/_finish_)",
+          "_floor_cache" not in src and "_min_sidebar_width" not in src
+          and "_settle(" not in src and "_finish_expand" not in src)
 
     fails = [r for r in RESULTS if not r[1]]
     print(f"\nИТОГО: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS")

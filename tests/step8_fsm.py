@@ -1,13 +1,26 @@
 #!/usr/bin/env python3
-"""ШАГ 8: headless-проверка FSM сайдбара (A10+A11): _want_revealed + _settle.
+"""ШАГ 8/16: headless-проверка состояний сайдбара (новая клип-модель).
 
-Окно не показывается: present() на невидимом окне для раскладки и сразу
-set_visible(False).
+Целевое состояние — `_want_revealed`; `get_reveal()` во время анимации
+отвечает целью; в wide-режиме свёрнуто = `max_sidebar_width = 0` (без
+`collapsed`, который пересобирает дерево). Содержимое панели всегда видимо
+(opacity 1), «пола» больше нет. Окно не показывается: present() на невидимом
+окне и сразу set_visible(False), broadway-дисплей (tests/run_all.sh).
 """
 import os
 import sys
 import time
 
+import os as _os
+# Защита от случайного показа окон на реальном дисплее пользователя:
+# тесты вызывают present(), поэтому работают только на broadway-дисплее
+# (tests/run_all.sh поднимает свой gtk4-broadwayd). Если GDK_BACKEND не
+# broadway — тест отказывается запускаться.
+if _os.environ.get("GDK_BACKEND") != "broadway":
+    raise SystemExit(
+        "ОТКАЗ: тесты запускаются только с GDK_BACKEND=broadway "
+        "(используйте tests/run_all.sh; окна на реальном дисплее недопустимы)"
+    )
 sys.path.insert(0, os.environ.get("GRAPHITEN_TEST_SRC", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")))
 os.environ["GRAPHITEN_UNIQUE"] = "0"
 
@@ -39,13 +52,13 @@ def pump(ms):
 def st(app):
     sp = app.sidebar_paned
     w = sp.widget
-    page = sp._sidebar_page
+    clip = sp._clip
     return {
         "reveal": sp.get_reveal(), "want": sp._want_revealed,
         "collapsed": w.props.collapsed, "show_content": w.props.show_content,
         "max_w": round(float(w.props.max_sidebar_width), 1),
-        "opacity": round(page.get_opacity(), 3),
-        "child_vis": page.get_child().get_visible(),
+        "clip_w": clip.get_width(),
+        "child_vis": sp._content.get_visible(),
         "animating": sp._animating, "src": sp._anim_source,
     }
 
@@ -64,91 +77,81 @@ def main():
     sp.set_reveal_duration(app.settings.sidebar_animation_duration)
     check("старт: want=True, reveal=True, collapsed=False", sp._want_revealed and sp.get_reveal() and not sp.widget.props.collapsed, str(st(app)))
 
-    # E1: libadwaita сама свернула (свойства поменялись без set_reveal)
-    sp.widget.props.show_content = False
-    sp.widget.props.collapsed = True
-    sp.widget.props.show_content = True
-    check("E1 libadwaita collapse: get_reveal()=False (читает свойства)", sp.get_reveal() is False, str(st(app)))
-    sp.set_reveal(True)
-    pump(600)
-    s = st(app)
-    check("E1 set_reveal(True) после внешнего collapse → развёрнут",
-          s["reveal"] and not s["collapsed"] and not s["show_content"] and s["child_vis"]
-          and s["opacity"] == 1.0 and s["max_w"] == 315.0 and not s["animating"], str(s))
-
-    # E2: повторный set_reveal(False), когда уже свёрнуто
+    # E1: повторный set_reveal(False), когда уже свёрнуто
     sp.set_reveal(False)
     pump(600)
-    src_before = sp._anim_source
     sp.set_reveal(False)
     s = st(app)
     check("E2 повторный set_reveal(False) в свёрнутом: без анимации, source не создан",
-          not s["animating"] and s["src"] == 0 and s["collapsed"] and not s["want"], str(s))
+          not s["animating"] and s["src"] == 0 and not s["want"] and s["clip_w"] == 0, str(s))
 
     # E3: animate=False в обе стороны
     sp.set_reveal(True, animate=False)
     s = st(app)
-    check("E3 animate=False развернуть: want=True, reveal=True, child_vis",
-          s["want"] and s["reveal"] and not s["collapsed"] and s["child_vis"] and s["opacity"] == 1.0, str(s))
+    check("E3 animate=False развернуть: want=True, reveal=True, clip=315, child_vis",
+          s["want"] and s["reveal"] and s["clip_w"] == 315 and s["child_vis"], str(s))
     sp.set_reveal(False, animate=False)
     s = st(app)
-    check("E3 animate=False свернуть: want=False, collapsed, child_vis",
-          not s["want"] and s["collapsed"] and s["show_content"] and s["child_vis"] and s["opacity"] == 1.0, str(s))
+    check("E3 animate=False свернуть: want=False, clip=0, child_vis (без collapsed)",
+          not s["want"] and s["clip_w"] == 0 and s["child_vis"] and not s["collapsed"], str(s))
 
-    # E4: прерывание сворачивания на 100 мс (фаза A) через toggle
+    # E4: прерывание сворачивания на 100 мс через toggle → разворот
     sp.set_reveal(True, animate=False)
     app.set_setting("sidebar_collapsed", True)
     pump(100)
     sA = st(app)
-    check("E4 прерывание фазы A: animating, want=False", sA["animating"] and sA["want"] is False, str(sA))
+    check("E4 прерывание: animating, want=False, панель частично свёрнута",
+          sA["animating"] and sA["want"] is False and 0 < sA["clip_w"] < 315, str(sA))
     app.toggle_sidebar()
     pump(650)
     s = st(app)
-    check("E4 toggle на фазе A → снова развёрнут, setting=False",
-          s["reveal"] and not s["collapsed"] and s["child_vis"] and s["opacity"] == 1.0
+    check("E4 toggle в полёте → снова развёрнут, setting=False",
+          s["reveal"] and s["clip_w"] == 315 and s["child_vis"]
           and app.settings.sidebar_collapsed is False, str(s))
 
-    # E5: прерывание на 300 мс (ниже пола, child скрыт) → разворот
+    # E5: прерывание на 300 мс (панель уже почти свёрнута) → разворот
     app.set_setting("sidebar_collapsed", True)
     pump(300)
     sB = st(app)
-    check("E5 на 300 мс: ниже пола, child скрыт, want=False, animating",
-          sB["child_vis"] is False and sB["animating"] and sB["want"] is False, str(sB))
+    check("E5 на 300 мс: animating, want=False, child виден (без скрытия)",
+          sB["animating"] and sB["want"] is False and sB["child_vis"], str(sB))
     app.set_setting("sidebar_collapsed", False)
     pump(650)
     s = st(app)
-    check("E5 разворот после фазы B: reveal=True, child_vis, opacity=1, max_w=315",
-          s["reveal"] and not s["collapsed"] and s["child_vis"] and s["opacity"] == 1.0
-          and s["max_w"] == 315.0 and not s["animating"], str(s))
+    check("E5 разворот после прерывания: reveal=True, clip=315, child_vis, не animating",
+          s["reveal"] and s["clip_w"] == 315 and s["child_vis"] and not s["animating"], str(s))
 
-    # E6: _settle восстанавливает child после stop_animation
+    # E6: stop_animation посреди полёта: источник снят, панель на текущей ширине,
+    # содержимое видимо (никакого «скрытого» состояния)
     app.set_setting("sidebar_collapsed", True)
-    pump(300)
+    pump(120)
+    mid = sp._clip.get_width()
     sp.stop_animation()
-    check("после stop_animation: child скрыт (анимация прервана ниже пола)",
-          sp._sidebar_page.get_child().get_visible() is False, str(st(app)))
-    sp._want_revealed = True
-    sp._finish_expand()
-    check("_finish_expand → _settle: child виден, reveal=True, want=True",
-          sp._sidebar_page.get_child().get_visible() and sp.get_reveal() and sp._want_revealed, str(st(app)))
+    s6 = st(app)
+    check("stop_animation в полёте: источник снят, панель на текущей ширине, child виден",
+          not s6["animating"] and s6["src"] == 0 and s6["clip_w"] == mid and s6["child_vis"], str(s6))
+    # состояние остаётся согласованным: get_reveal() отвечает намерением
+    check("после stop_animation: want=False (намерение сохранено)", sp._want_revealed is False)
+    sp.set_reveal(False, animate=False)
+    pump(30)
 
     # want не отстаёт после раннего выхода «уже в этом состоянии»
-    sp.set_reveal(False, animate=False)  # свёрнут, want=False
+    sp.set_reveal(False, animate=False)
     sp._want_revealed = True  # сымитируем отставшую цель
     sp.set_reveal(False)  # уже свёрнуто → ранний return
     check("ранний return set_reveal(False) при свёрнутом фиксирует want=False",
           sp._want_revealed is False, str(sp._want_revealed))
 
-    # старт со свёрнутым из настроек (то же приложение: свёрнутое состоян + apply_collapsed)
+    # старт со свёрнутым из настроек
     win.set_visible(False)
     pump(100)
     check("окно не показано (итог)", not win.get_visible() and not win.get_mapped())
     app.set_setting("sidebar_collapsed", True)
     app.apply_collapsed(animate=False)
     s2 = st(app)
-    check("свёрнутое состояние + apply_collapsed(animate=False): collapsed=True, reveal=False, want=False, child_vis=True",
-          s2["collapsed"] and s2["show_content"] and s2["reveal"] is False
-          and s2["want"] is False and s2["child_vis"], str(s2))
+    check("свёрнутое состояние + apply_collapsed(animate=False): reveal=False, want=False, clip=0, child_vis",
+          s2["reveal"] is False and s2["want"] is False and s2["clip_w"] == 0
+          and s2["child_vis"] and not s2["collapsed"], str(s2))
 
     fails = [r for r in RESULTS if not r[1]]
     print(f"\nИТОГО: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS")

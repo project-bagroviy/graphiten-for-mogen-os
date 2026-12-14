@@ -27,16 +27,20 @@ export GRAPHITEN_UNIQUE=0
 export GSETTINGS_BACKEND=memory
 export GTK_A11Y=none
 
-# Собственный broadway-дисплей (если есть gtk4-broadwayd), иначе — обычный
-# headless: тесты создают окна невидимыми и не показывают их.
-if command -v gtk4-broadwayd >/dev/null 2>&1; then
-    PORT=$(( 19000 + RANDOM % 300 ))
-    BDISPLAY=":$PORT"
-    gtk4-broadwayd --port="$PORT" "$BDISPLAY" >"$WORK/broadwayd.log" 2>&1 &
-    BROADWAY_PID=$!
-    sleep 0.6
-    export GDK_BACKEND=broadway BROADWAY_DISPLAY="$BDISPLAY"
+# Собственный broadway-дисплей. Без него тесты НЕ запускаем: окна в тестах
+# вызывают present(), и на реальном WAYLAND_DISPLAY окно могло бы на мгновение
+# показаться пользователю. Экран пользователя не затрагивается.
+if ! command -v gtk4-broadwayd >/dev/null 2>&1; then
+    echo "ОШИБКА: не найден gtk4-broadwayd — тесты не будут запускаться на реальном дисплее." >&2
+    echo "  Установите: sudo apt install libgtk-4-1 (пакет содержит gtk4-broadwayd)" >&2
+    exit 2
 fi
+PORT=$(( 19000 + RANDOM % 300 ))
+BDISPLAY=":$PORT"
+gtk4-broadwayd --port="$PORT" "$BDISPLAY" >"$WORK/broadwayd.log" 2>&1 &
+BROADWAY_PID=$!
+sleep 0.6
+export GDK_BACKEND=broadway BROADWAY_DISPLAY="$BDISPLAY"
 
 run_one() { # имя_файла [аргумент]
     local file="$1" arg="${2:-}" name home out rc

@@ -137,12 +137,16 @@ Graphiten — минималистичный, но глубоко настраи
 - `Adw.ApplicationWindow` → `Adw.ToolbarView` → верхняя панель `Adw.HeaderBar`.
 - Слева — кнопка сворачивания сайдбара (F9). Справа — новая заметка, удалить,
   PDF, полный экран, настройки, кнопки управления окном.
-- `SidebarSplit`: композиция над `Adw.NavigationSplitView` (как в 1.0.0).
-  libadwaita сам держит раскладку, обрезку, сторону и сворачивание;
-  приложение задаёт ширину (`max_sidebar_width` + `sidebar_width_fraction`),
-  сторону (`sidebar_position`) и сворачивание (`collapsed` + `show_content` —
-  в обоих режимах, чтобы контентная страница получала всю ширину) с
-  анимацией `max_sidebar_width`/прозрачности (`_animate`, 60 fps).
+- `SidebarSplit`: композиция над `Adw.NavigationSplitView`. Содержимое
+  панели — фиксированной ширины `min(sidebar_width, окно - 360)` внутри
+  `Gtk.ScrolledWindow` с `hscroll_policy=EXTERNAL` (его minimum = 0):
+  «клип-окно» шириной `max_sidebar_width` (полная ширина ↔ 0), редактор
+  занимает остальное. Анимация — одна величина ширины (`_anim_step`,
+  `g_timeout_add(ANIM_FRAME_MS)`, smoothstep), старт реверса — от фактической
+  текущей ширины; содержимое панели не перестраивается и не скрывается.
+  Свёрнутое состояние в широком окне — ширина 0 (без `collapsed`).
+  Содержимое всегда видимо; на кадре — принудительный layout-проход
+  (`_relayout_now`) для сред без frame-clock тиков.
 
 **Сайдбар (`build_sidebar`)**
 - `Adw.ToolbarView` с заголовком «Мои заметки» (клик закрывает открытую заметку).
