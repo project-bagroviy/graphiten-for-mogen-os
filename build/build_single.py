@@ -70,30 +70,73 @@ SHARED_IMPORTS = {
 }
 
 
+def _is_property_accessor(node, name):
+    """`@x.setter`/`@x.deleter`/`@x.getter` — штатная пара к `@property def x`."""
+    import ast
+
+    for decorator in node.decorator_list:
+        if (isinstance(decorator, ast.Attribute)
+                and isinstance(decorator.value, ast.Name)
+                and decorator.value.id == name
+                and decorator.attr in ("setter", "deleter", "getter")):
+            return True
+    return False
+
+
+def _duplicate_names(body, scope, module, seen_scope, duplicates):
+    """Повторные определения имён в одном пространстве (модуль/класс).
+
+    В теле класса повторное присваивание атрибута — легальная перезапись
+    (в модуле такая же перезапись обычно ошибка), а `@x.setter` после
+    `@property def x` — штатный аксессор, а не дубль.
+    """
+    import ast
+
+    in_class = bool(scope)
+    for node in body:
+        names = []
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            names = [node.name]
+        elif isinstance(node, ast.Assign) and not in_class:
+            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)                 and not in_class:
+            names = [node.target.id]
+        for item in names:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
+                    and _is_property_accessor(node, item):
+                continue
+            key = (scope, item)
+            if key in seen_scope:
+                duplicates.append((module, f"{scope}.{item}".lstrip("."),
+                                   seen_scope[key], node.lineno))
+            seen_scope[key] = node.lineno
+
+
 def lint_definitions(source, name):
-    """Ловит повторные определения одного и того же имени верхнего уровня.
+    """Ловит повторные определения одного и того же имени.
 
     В Python второе определение молча перекрывает первое — именно так в 1.2.0
-    оказались два `open_file_in_viewer` и два `APP_ID`. В C это ошибка
-    компиляции, поэтому проверяем ДО сборки.
+    оказались два `open_file_in_viewer` и два `APP_ID`, а в 1.2.3 — два метода
+    `on_editor_allocated`. Проверяются модуль целиком и методы каждого класса
+    (включая вложенные классы). В C это ошибка компиляции, поэтому проверяем
+    ДО сборки.
     """
     import ast
 
     tree = ast.parse(source)
-    seen = {}
     duplicates = []
-    for node in tree.body:
-        names = []
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
-            names = [node.name]
-        elif isinstance(node, ast.Assign):
-            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
-        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name):
-            names = [node.target.id]
-        for item in names:
-            if item in seen:
-                duplicates.append((name, item, seen[item], node.lineno))
-            seen[item] = node.lineno
+    seen_scope = {}
+    _duplicate_names(tree.body, "", name, seen_scope, duplicates)
+
+    def walk_classes(body, prefix):
+        for node in body:
+            if isinstance(node, ast.ClassDef):
+                scope = f"{prefix}{node.name}" if prefix else node.name
+                _duplicate_names(node.body, scope, node.name, seen_scope, duplicates)
+                walk_classes(node.body, scope + ".")
+
+    walk_classes(tree.body, "")
+    duplicates.sort(key=lambda item: (item[0], item[3]))
     return duplicates
 
 

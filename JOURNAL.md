@@ -7,6 +7,8 @@
 
 Записи идут в хронологическом порядке, сверху — новые.
 
+- 2026-12-14 15:20 | code-auditor | шаг 4 (удалён дубль on_editor_allocated, lint_definitions расширен на методы классов) проверен: на HEAD ловит on_editor_allocated, на fix — чисто; ложные срабатывания линта на @property setter и повторное присваивание атрибута — поправить в _duplicate_names или шаг 11 | рабочее дерево
+- 2026-12-14 15:13 | coordinator | открытие файлов из командной строки: HANDLES_OPEN, do_open, Gio.File→путь (A1+A9) | 3485f5c
 - 2026-12-14 15:15 | code-auditor | шаг 3 (HANDLES_OPEN + do_open + _on_open_signal + _apply_window_state + Gio.File→путь) проверен на broadway (headless) — ок; remote open не проверялся (изоляция bus); замечание: docstring: open эмитится ДО do_open, а не после | коммит ещё не сделан
 - 2026-12-14 15:03 | coordinator | rename_note: курсор через TextIter (A2, падение при переименовании); JOURNAL.md в репозитории | ca6169a
 - 2026-12-14 15:05 | code-auditor | шаг 2 (rename_note TextIter + диалог переименования) проверен на broadway (headless) — ок; замечания: лишний connect("map") (в Adw.Dialog сигнала map нет), пустой ввод закрывает диалог молча (шаг 11) | коммит ещё не сделан

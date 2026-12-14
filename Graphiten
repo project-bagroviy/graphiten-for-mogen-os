@@ -2201,12 +2201,6 @@ class NotesApplication(Adw.Application):
             self.editor_box.set_margin_start(margin)
             self.editor_box.set_margin_end(margin)
 
-    def on_editor_allocated(self, width):
-        """Смена ширины редактора (ресайз окна, сайдбар)."""
-        self.set_editor_margin(editor_column_margins(
-            width, self.settings.editor_width, self.settings.editor_margins
-        ))
-
     def apply_editor_margins(self):
         if self.text_view is None or self.editor_box is None:
             return
