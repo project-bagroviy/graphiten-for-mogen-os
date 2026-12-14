@@ -7,6 +7,9 @@
 
 Записи идут в хронологическом порядке, сверху — новые.
 
+- 2026-12-14 15:35 | code-auditor | шаг 6 (уникальные имена заметок: _unique_note_filename, суффикс -2/-3, учёт notes и диска) проверен прогоном без окна — ок; on_new_note/_find_note_by_filename/last_note не ломаются; межпроцессная гонка — в шаг 7 (атомарная запись) | рабочее дерево, коммит ещё не сделан
+- 2026-12-14 15:23 | coordinator | скан заметок и бэкап: битая кодировка не валит старт, симлинки/скрытые фильтруются, try/except в бэкапе; _safe_export_name (A3+A4+A25+A26+A27) | 2a70a7d
+- 2026-12-14 15:30 | code-auditor | шаг 5 (скан заметок и бэкап: битая кодировка, симлинки/скрытые, try/except; _safe_export_name) проверен по коду и прогонам — ок; _debug/GRAPHITEN_DEBUG и stderr при OSError в load_notes — оставить, _load_warnings при непустом — ок | 2a70a7d
 - 2026-12-14 15:27 | code-auditor | совет по шагу 5 (load_notes: UnicodeDecodeError, симлинки/скрытые; _backup_notes: try/except; _safe_export_name) — «ок» с уточнениями: is_file(follow_symlinks=False), тост о битой кодировке в _apply_window_state + stderr, _load_warnings в __init__, показывать оба при конфликте регистра, docstring бэкапа врёт про «не валит do_startup» | рабочее дерево не тронуто
 - 2026-12-14 15:15 | coordinator | убран дубль on_editor_allocated (A17); линт сборки проверяет методы классов (D1) | 149e6f0
 - 2026-12-14 15:20 | code-auditor | шаг 4 (удалён дубль on_editor_allocated, lint_definitions расширен на методы классов) проверен: на HEAD ловит on_editor_allocated, на fix — чисто; ложные срабатывания линта на @property setter и повторное присваивание атрибута — поправить в _duplicate_names или шаг 11 | рабочее дерево

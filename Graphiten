@@ -1594,10 +1594,28 @@ class NotesApplication(Adw.Application):
         if shortcuts:
             self.set_accels_for_action(f"app.{name}", shortcuts)
 
+    def _unique_note_filename(self, base):
+        """Свободное имя файла для новой заметки: с учётом уже открытых
+        заметок и файлов на диске (иначе два Ctrl+N за одну секунду
+        перезаписывали бы один файл)."""
+        taken = {
+            self.notes.get_item(i).filename
+            for i in range(self.notes.get_n_items())
+        }
+        root, ext = os.path.splitext(base)
+        candidate = base
+        suffix = 2
+        while candidate in taken or os.path.exists(
+            os.path.join(notes_dir(), candidate)
+        ):
+            candidate = f"{root}-{suffix}{ext}"
+            suffix += 1
+        return candidate
+
     def on_new_note(self, action, param):
         self.save_current()
         stamp = time.strftime("%Y%m%d-%H%M%S")
-        note = Note(f"zametka-{stamp}.md", "")
+        note = Note(self._unique_note_filename(f"zametka-{stamp}.md"), "")
         self.notes.insert(0, note)
         self._open_note(0)
         self.text_view.grab_focus()
