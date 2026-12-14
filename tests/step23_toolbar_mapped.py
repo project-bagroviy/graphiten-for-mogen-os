@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 23: toolbar_size на ПОКАЗАННОМ (mapped) окне (Б1, приёмка-3).
 
 Приёмка-3 сообщила, что «Размер панели» не применяется на показанном окне

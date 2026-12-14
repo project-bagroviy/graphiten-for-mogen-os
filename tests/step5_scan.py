@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 5: headless-проверка A3+A4+A25+A26+A27.
 
 Сценарий 1 (load_notes через do_startup, окно не создаётся):

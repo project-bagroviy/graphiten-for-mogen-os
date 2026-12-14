@@ -30,6 +30,7 @@ from gi.repository import (
 
 # ============================ info.py ============================
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 
 
 APP_ID = "io.graphiten.notes"
@@ -111,6 +112,7 @@ def shortcut_marker():
 
 # ============================ themes.py ============================
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 
 
 gi.require_version("Gtk", "4.0")
@@ -624,6 +626,7 @@ def line_highlight_rgba(theme_id):
 
 # ============================ installer.py ============================
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 
 
 PREFIX = os.path.join(os.path.expanduser("~"), ".local")
@@ -733,6 +736,7 @@ def _refresh_caches():
 
 # ============================ settings.py ============================
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 
 
 gi.require_version("PangoCairo", "1.0")
@@ -922,6 +926,7 @@ def list_fonts():
 
 # ============================ main.py ============================
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 
 
 gi.require_version("Gtk", "4.0")

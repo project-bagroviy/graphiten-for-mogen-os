@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 10 (A16): отложенный блокирующий I/O — headless-проверка.
 
 Бэкап: не в do_startup, а в idle после первого кадра (_apply_window_state),

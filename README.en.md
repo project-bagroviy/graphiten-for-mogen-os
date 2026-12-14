@@ -184,4 +184,5 @@ bundling and lint.
 
 ## License
 
-Not specified.
+GPL-3.0-only — see [`LICENSE`](LICENSE). Free software: you may use, study,
+modify and redistribute it; derivative works must stay under the same license.

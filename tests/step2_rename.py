@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 2: headless-проверка A2 (rename_note: TextIter вместо TextMark) + диалог переименования.
 
 Окно НЕ показывается: register(None)+build_window на невидимом окне; present()

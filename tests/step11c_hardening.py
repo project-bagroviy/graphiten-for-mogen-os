@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 11C: A28/A13/A30/A20/A21, единый путь установки, доки/control.
 
 Окна не показываются на экране (register(None)+build_window, виджет скрывается).

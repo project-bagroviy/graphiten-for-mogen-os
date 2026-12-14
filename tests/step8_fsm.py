@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 8/16: headless-проверка состояний сайдбара (новая клип-модель).
 
 Целевое состояние — `_want_revealed`; `get_reveal()` во время анимации

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 3: headless-проверка A1+A9 (HANDLES_OPEN, do_open, нормализация Gio.File→путь).
 
 Окно НЕ показывается: register(None)+build_window; present() только на

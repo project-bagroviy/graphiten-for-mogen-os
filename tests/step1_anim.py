@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 1: headless-проверка анимации сайдбара (anim-eng).
 
 Окно НЕ показывается: приложение не запускается через run()/activate(),

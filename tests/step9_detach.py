@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 9: headless-проверка A12 — detach_settings_window применяется сразу.
 
 Окна не показываются на экране: register(None)+build_window (невидимое),

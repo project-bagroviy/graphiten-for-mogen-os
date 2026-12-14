@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 4: тест линта сборки (D1) — дубли методов класса ловятся."""
 import importlib.util
 import os

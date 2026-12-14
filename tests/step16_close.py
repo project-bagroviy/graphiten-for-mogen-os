@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 16/B1: закрытие окна после диалога «Не удалось сохранить» (P1-баг).
 
 Сценарии (окно headless: register(None)+build_window; present() только на

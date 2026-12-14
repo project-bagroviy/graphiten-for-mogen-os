@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 11B: гигиена — мёртвый код, импорты, иконка сворачивания, remote open, guard.
 
 Окна не показываются на экране (register(None)+build_window, виджет скрывается).

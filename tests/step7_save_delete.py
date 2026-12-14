@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 7: headless-проверка A5+A6.
 
 - delete_note: удаление не-текущей не меняет current/modified/буфер/курсор;

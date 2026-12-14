@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """Smoke headless: import файла приложения без запуска (окно не создаётся)."""
 import importlib.machinery, importlib.util, sys, os
 path = sys.argv[1]

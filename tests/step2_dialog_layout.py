@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 2: headless-проверка диалога переименования (главное окно и диалог не показываются).
 
 Диалог создаётся через _menu_rename. В headless-режиме (окно скрыто)

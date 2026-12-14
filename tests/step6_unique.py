@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 6: headless-проверка A7 — уникальные имена новых заметок.
 
 Окно не показывается: register(None)+build_window; present только для

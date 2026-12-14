@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 17: блокирующие находки приёмки (фаза 3).
 
   * №5 B1: разметка Markdown не вешает UI на "<b"×N (лимит + короткие паттерны);

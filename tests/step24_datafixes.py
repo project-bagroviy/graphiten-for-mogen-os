@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
 """ШАГ 24: баги данных приёмки-3 (Б3/Б6) — delete_note, Ctrl+N, save-as,
 _force_close-гонка, дубли load_notes, surrogate-имена, _load_error.
 
