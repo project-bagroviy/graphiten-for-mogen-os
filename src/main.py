@@ -198,11 +198,11 @@ class SidebarSplit:
         self._duration = max(0, int(animation_duration)) * 1.5
         self._animating = False
         self._anim_source = 0
-        # Цель текущей анимации: True — развернуть, False — свернуть.
-        # Нужна, чтобы `get_reveal()` во время анимации отвечал «куда идём»:
-        # иначе повторный toggle в полёте читал бы старое состояние и
-        # анимация не разворачивалась обратно.
-        self._anim_target = True
+        # Целевое состояние сайдбара: True — развёрнут, False — свёрнут.
+        # Единое поле-намерение: get_reveal() во время анимации отвечает
+        # целью (иначе повторный toggle в полёте читал бы старое состояние),
+        # а _settle() по ней восстанавливает видимость содержимого панели.
+        self._want_revealed = True
         # Кэш «пола» (минимальная ширина содержимого панели): скрытый виджет
         # measure() отдаёт 0, поэтому меряем, пока содержимое ещё видно, и
         # запоминаем.
@@ -277,6 +277,9 @@ class SidebarSplit:
         Поэтому в широком режиме приложение само включает collapsed, чтобы
         выйти в то же состояние, а при развороте возвращает обратное.
         В C — те же два свойства AdwNavigationSplitView.
+        Целевое состояние хранится в `_want_revealed`: пока идёт анимация,
+        get_reveal() отвечает им (а не свойствами split view), а _settle()
+        восстанавливает видимость содержимого после перехода.
 
         Анимация сплошная: одна кривая smoothstep от текущей ширины до
         целевой. «Пол» (минимальная ширина содержимого панели) не делит её
@@ -292,6 +295,7 @@ class SidebarSplit:
             return
         page = widget.props.sidebar
         if self._duration <= 0 or not animate:
+            self._want_revealed = bool(revealed)
             self._stop_animation()
             if revealed:
                 widget.props.show_content = False
@@ -299,9 +303,7 @@ class SidebarSplit:
             else:
                 widget.props.collapsed = True
                 widget.props.show_content = True
-            child = page.get_child()
-            if child is not None:
-                child.set_visible(True)
+            self._settle()
             page.set_opacity(1.0)
             widget.props.max_sidebar_width = self._sidebar_width
             return
@@ -314,8 +316,12 @@ class SidebarSplit:
             return
         if not self._animating and current_reveal == revealed:
             # Уже в нужном состоянии — не запускаем лишнюю анимацию
-            # (например, повторный apply_collapsed при старте).
+            # (например, повторный apply_collapsed при старте); цель
+            # всё равно фиксируем — она могла отстать (collapse завершился
+            # по таймеру, пока намерение уже сменилось).
+            self._want_revealed = bool(revealed)
             return
+        self._want_revealed = bool(revealed)
         # «Пол» меряем до любых операций со скрытием: скрытый виджет
         # measure() отдаёт 0.
         floor_width = float(self._min_sidebar_width())
@@ -339,8 +345,6 @@ class SidebarSplit:
             self._animate(from_width, float(self._sidebar_width), True, floor_width)
         else:
             # Свернуть: плавно ужать ширину до нуля за всю длительность.
-            if widget.props.collapsed and widget.props.show_content:
-                return
             self._stop_animation()
             if from_width <= 0.0:
                 if child is not None:
@@ -348,28 +352,32 @@ class SidebarSplit:
                 page.set_opacity(0.0)
             self._animate(from_width, 0.0, False, floor_width)
 
-    def _finish_collapse(self):
-        widget = self.widget
-        child = self._sidebar_page.get_child()
+    def _settle(self):
+        """Инвариант видимости содержимого панели после завершения перехода.
+
+        Вне анимации содержимое сайдбара всегда видимо: скрыто оно бывает
+        только на промежуточных кадрах сворачивания ниже «пола». В C —
+        static sidebar_settle(SidebarSplit *self).
+        """
+        child = self._sidebar_page.get_child() if self._sidebar_page else None
         if child is not None:
             child.set_visible(True)
+
+    def _finish_collapse(self):
+        widget = self.widget
         widget.props.collapsed = True
         widget.props.show_content = True
         widget.props.max_sidebar_width = self._sidebar_width
         self._sidebar_page.set_opacity(1.0)
+        self._settle()
 
     def _finish_expand(self):
         widget = self.widget
-        # Страховка: если анимацию остановили (stop_animation/close-request)
-        # ниже «пола», child был скрыт — при завершении разворота показываем
-        # содержимое безусловно.
-        child = self._sidebar_page.get_child()
-        if child is not None:
-            child.set_visible(True)
         widget.props.show_content = False
         widget.props.collapsed = False
         widget.props.max_sidebar_width = self._sidebar_width
         self._sidebar_page.set_opacity(1.0)
+        self._settle()
 
     def get_reveal(self):
         """Виден ли сайдбар: True — панель рядом с редактором.
@@ -384,7 +392,7 @@ class SidebarSplit:
         if widget.props.sidebar is None:
             return False
         if self._animating:
-            return self._anim_target
+            return self._want_revealed
         return not (widget.props.collapsed and widget.props.show_content)
 
     def set_reveal_duration(self, duration):
@@ -468,7 +476,7 @@ class SidebarSplit:
         clock = {"t0": GLib.get_monotonic_time()}
         start_width = float(from_width)
         start_opacity = page.get_opacity()
-        self._anim_target = expanding
+        self._want_revealed = expanding
         self._animating = True
 
         def ease(x):
