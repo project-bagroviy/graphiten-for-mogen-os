@@ -295,15 +295,18 @@ class SidebarSplit:
             widget.props.max_sidebar_width = 0
             self._animate(self._sidebar_width, 1.0, self._finish_expand)
         else:
-            # Свернуть: плавно ужать до «пола» содержимого и растворить,
-            # затем штатный collapsed + show_content (контент на всю ширину).
+            # Свернуть: плавно ужать ширину до нуля за всю длительность.
+            # После скрытия содержимого «пол» (минимальная ширина его
+            # содержимого) не мешает — панель сжимается до 0 без скачка.
             if widget.props.collapsed and widget.props.show_content:
                 return
-            target = self._min_sidebar_width()
-            self._animate(target, 0.0, self._finish_collapse)
+            self._animate(0.0, 0.0, self._finish_collapse, floor=self._min_sidebar_width())
 
     def _finish_collapse(self):
         widget = self.widget
+        child = self._sidebar_page.get_child()
+        if child is not None:
+            child.set_visible(True)
         widget.props.collapsed = True
         widget.props.show_content = True
         widget.props.max_sidebar_width = self._sidebar_width
@@ -348,34 +351,70 @@ class SidebarSplit:
             self._anim_source = 0
         self._animating = False
 
-    def _animate(self, to_width, to_opacity, on_done):
-        """Анимация ширины сайдбара и прозрачности за _duration, 60 fps.
+    def _animate(self, to_width, to_opacity, on_done, floor=0):
+        """Анимация ширины сайдбара за _duration, 60 fps.
 
         Ширина меняется кадрами по `max_sidebar_width`, прозрачность —
         `opacity`. Всё через штатные свойства, без обходных CSS-трюков:
         в C это тот же таймер `g_timeout_add(16, ...)` и те же сеттеры.
 
-        Кривая — smoothstep (3t² − 2t³): плавные начало и конец, нет
-        резкого старта и «шлепка» в конце.
+        Если панель сворачивается (`to_width == 0`), содержимое не даёт ей
+        ужаться ниже своей минимальной ширины (`floor`). До этой ширины
+        анимируем как есть; на `floor` содержимое скрывается, и оставшиеся
+        пиксели (floor → 0) тоже анимируются — скачка нет.
+
+        Кривая — smoothstep (3t² − 2t³): плавные начало и конец.
         """
         self._stop_animation()
         page = self._sidebar_page
         if page is None:
             return
         widget = self.widget
+        child = page.get_child()
         start_width = widget.props.max_sidebar_width
         start_opacity = page.get_opacity()
         duration_ms = max(1.0, float(self._duration))
         clock = {"t0": GLib.get_monotonic_time()}
+        collapsing = to_width <= 0 and child is not None
+        floor_width = float(floor) if collapsing else 0.0
+        if collapsing and floor_width <= 0:
+            floor_width = max(0.0, float(self._sidebar_width) * 0.3)
+        # Доля времени на участок до floor (этап A) и после (этап B).
+        # Считаем по «расстоянию»: сколько пикселей до floor и сколько после.
+        # Без деления на total == start - floor (иначе всегда 1.0 и этапа B нет).
+        if collapsing and start_width > 0:
+            part_a = max(0.0, min(1.0, (start_width - floor_width) / start_width))
+        else:
+            part_a = 1.0
 
         def step():
-            # Чтение фактической ширины даёт ход, но расчёт — от времени:
-            # если кадр опоздал, следующий сразу догоняет кривую.
             elapsed_ms = (GLib.get_monotonic_time() - clock["t0"]) / 1000.0
             u = min(1.0, elapsed_ms / duration_ms)
             eased = u * u * (3.0 - 2.0 * u)
-            width = start_width + (to_width - start_width) * eased
-            opacity = start_opacity + (to_opacity - start_opacity) * eased
+            if not collapsing:
+                width = start_width + (to_width - start_width) * eased
+                opacity = start_opacity + (to_opacity - start_opacity) * eased
+            else:
+                phase = min(1.0, part_a)
+                if u <= phase and part_a > 0:
+                    # Этап A: сжимаем до floor, содержимое ещё видно.
+                    local = u / part_a
+                    eased_a = local * local * (3.0 - 2.0 * local)
+                    width = start_width - (start_width - floor_width) * eased_a
+                    opacity = start_opacity + (to_opacity - start_opacity) * eased_a
+                    if child.get_visible():
+                        child.set_visible(True)
+                else:
+                    # Этап B: содержимое скрыто (floor исчез) — долетаем до 0.
+                    if child.get_visible():
+                        child.set_visible(False)
+                    local = (u - phase) / max(0.0001, 1.0 - phase)
+                    local = min(1.0, max(0.0, local))
+                    eased_b = 1.0 - (1.0 - local) ** 2
+                    width = floor_width * (1.0 - eased_b)
+                    opacity = to_opacity
+            if width < 0:
+                width = 0.0
             widget.props.max_sidebar_width = width
             page.set_opacity(opacity)
             if u >= 1.0:
