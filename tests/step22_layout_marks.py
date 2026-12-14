@@ -196,9 +196,12 @@ def main():
     relayout(app)
     vbar = scrolled.get_vscrollbar()
     vb2 = bounds(vbar, win) if vbar is not None else None
-    check("12 скроллбар не двигается при смене пресета (у правого края)",
-          vb2 is not None and vb is not None and abs(vb2[0] - vb[0]) <= 1
-          and abs((vb2[0] + vb2[2]) - win_w) <= 2,
+    # Ширина overlay-полосы в broadway может меняться (11/24 px — «наведение»/
+    # анимация); главное — правый край всегда у правого края окна.
+    check("12 скроллбар не двигается при смене пресета (правый край у правого края окна)",
+          vb2 is not None and vb is not None
+          and abs((vb2[0] + vb2[2]) - win_w) <= 2
+          and abs((vb[0] + vb[2]) - win_w) <= 2,
           f"wide={vb} narrow={vb2}")
 
     # --- после сворачивания сайдбара счётчик/скроллбар у правого края
@@ -242,6 +245,65 @@ def main():
     check("16 без заметок: stack показывает «empty» (редактор не активен), счётчик пуст",
           app.stack.get_visible_child_name() == "empty" and status.get_text() == "",
           f"stack={app.stack.get_visible_child_name()} status={status.get_text()!r}")
+
+    # ---------- А2: полоса под шапкой (1 px, чёрная, статичная) ----------
+    # Линия — border-bottom главной шапки (CSS-класс app-main-header в
+    # BASE_CSS, цвет #000000, не зависит от темы); шапки сайдбара/настроек/
+    # диалогов не затрагиваются.
+    import themes as _th
+    check("A2-1 главная шапка имеет класс app-main-header",
+          app.header.has_css_class("app-main-header"))
+    sidebar_hdr = app.sidebar_toolbar.get_first_child() if app.sidebar_toolbar else None
+    check("A2-2 шапка сайдбара без app-main-header (полоса — только у главной)",
+          sidebar_hdr is not None and not sidebar_hdr.has_css_class("app-main-header"),
+          str(sidebar_hdr.get_css_classes() if sidebar_hdr else None))
+    base = _th.BASE_CSS
+    check("A2-3 в BASE_CSS: headerbar.app-main-header — 1px чёрная линия (inset box-shadow, без роста высоты)",
+          "headerbar.app-main-header" in base
+          and "box-shadow: inset 0 -1px 0 #000000" in base)
+    # палитры тем не переопределяют цвет полосы (их правило headerbar — слабее
+    # по специфичности: headerbar.app-main-header (0,1,1) > headerbar (0,0,1))
+    for tid in _th.THEME_ORDER:
+        pal = _th.THEMES[tid]["palette"]
+        css = _th.palette_css(pal)
+        check(f"A2-4[{tid}] палитра не задаёт app-main-header (цвет полосы — всегда #000)",
+              "app-main-header" not in css)
+    # на mapped-окне после смены темы CSS применяется (в broadway с задержкой):
+    # полоса — часть шапки (border-bottom), шапка заканчивается на границе контента.
+    for theme in ("light", "graphite"):
+        app.set_setting("theme", theme)
+        pump(400)
+        relayout(app)
+        hb = bounds(app.header, win)
+        cb = bounds(app.content_area, win)
+        check(f"A2-5[{theme}] шапка с полосой: низ шапки ≤ верх контента (полоса не перекрывает контент)",
+              hb is not None and cb is not None and hb[1] + hb[3] <= cb[1] + 1,
+              f"header={hb} content={cb}")
+        # Линия — inset-тень, поэтому высота шапки (get_height) не растёт от
+        # самой полосы: в светлой/графите есть 1px border палитры (measure 47),
+        # в system — 46; главное, что measure − height ≤ 1.
+        m = app.header.measure(Gtk.Orientation.VERTICAL, -1)
+        check(f"A2-5b[{theme}] полоса не добавляет высоты сверх шапки (measure − height ≤ 1)",
+              m[0] - app.header.get_height() <= 1 and m[0] >= app.header.get_height(),
+              f"height={app.header.get_height()} measure={m[:2]}")
+        check(f"A2-6[{theme}] полоса во всю ширину окна (шапка от левого до правого края)",
+              hb is not None and hb[0] <= 1 and hb[0] + hb[2] >= win.get_width() - 1,
+              f"header={hb} win_w={win.get_width()}")
+        # при свёрнутом сайдбаре полоса на месте
+        app.set_setting("sidebar_collapsed", True)
+        app.apply_collapsed(animate=False)
+        pump(200)
+        relayout(app)
+        hb2 = bounds(app.header, win)
+        check(f"A2-7[{theme}] при свёрнутом сайдбаре шапка с полосой на месте (та же ширина/низ)",
+              hb2 is not None and hb is not None and abs(hb2[3] - hb[3]) <= 1
+              and hb2[0] <= 1 and hb2[0] + hb2[2] >= win.get_width() - 1,
+              f"{hb2}")
+        app.set_setting("sidebar_collapsed", False)
+        app.apply_collapsed(animate=False)
+        pump(150)
+    app.set_setting("theme", "system")
+    pump(300)
 
     win.set_visible(False)
     pump(80)

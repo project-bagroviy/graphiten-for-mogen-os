@@ -516,6 +516,17 @@ entry.dialog-entry {{
 button:not(.flat):not(.image-button):not(.image-text-button):not(.pill) {{
     border-radius: {RADIUS_ROW}px;
 }}
+/* Полоса под главной шапкой: тонкая (1 px) чёрная, статичная — не зависит
+   от темы и от сворачивания сайдбара (пожелание пользователя). Только у
+   главной шапки (класс app-main-header); шапки сайдбара/настроек/диалогов
+   не затрагиваются. Линия рисуется inset-тенью у нижнего края, а не
+   border-bottom: не добавляет высоты шапке (normal=46 остаётся 46, как и
+   ожидается для toolbar_size) и перекрывает цветную границу палитры
+   (у палитры «headerbar border-bottom: 1px solid border» — то же место). */
+headerbar.app-main-header {{
+    border-bottom-color: transparent;
+    box-shadow: inset 0 -1px 0 #000000;
+}}
 
 /* Скруглённые углы окна: фон везде повторяет радиус окна, иначе
    тень окна просвечивает квадратными углами. */
@@ -1029,6 +1040,8 @@ APP_CLASS_DIALOG_ENTRY = "dialog-entry"
 APP_CLASS_DIALOG_FIXED = "dialog-fixed"
 APP_CLASS_DIALOG_ANIMATED = "dialog-animated"
 APP_CLASS_DIALOG_SAVE = "dialog-save-button"
+# Главная шапка окна (под ней — статичная чёрная линия 1 px, только у неё).
+APP_CLASS_MAIN_HEADER = "app-main-header"
 
 SIDEBAR_TITLE = "Мои заметки"
 
@@ -3131,6 +3144,7 @@ class NotesApplication(Adw.Application):
 
         # Шапка окна: слева кнопка сайдбара, затем название и кнопки справа.
         self.header = Adw.HeaderBar()
+        self.header.add_css_class(APP_CLASS_MAIN_HEADER)
         self.header.props.show_back_button = False
         # Кнопки управления окном — только здесь, справа. Слева libadwaita
         # сам рисует «зеркальный» WindowControls (кружки как у кнопок окна),

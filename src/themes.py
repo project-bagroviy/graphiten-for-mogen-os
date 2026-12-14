@@ -378,6 +378,17 @@ entry.dialog-entry {{
 button:not(.flat):not(.image-button):not(.image-text-button):not(.pill) {{
     border-radius: {RADIUS_ROW}px;
 }}
+/* Полоса под главной шапкой: тонкая (1 px) чёрная, статичная — не зависит
+   от темы и от сворачивания сайдбара (пожелание пользователя). Только у
+   главной шапки (класс app-main-header); шапки сайдбара/настроек/диалогов
+   не затрагиваются. Линия рисуется inset-тенью у нижнего края, а не
+   border-bottom: не добавляет высоты шапке (normal=46 остаётся 46, как и
+   ожидается для toolbar_size) и перекрывает цветную границу палитры
+   (у палитры «headerbar border-bottom: 1px solid border» — то же место). */
+headerbar.app-main-header {{
+    border-bottom-color: transparent;
+    box-shadow: inset 0 -1px 0 #000000;
+}}
 
 /* Скруглённые углы окна: фон везде повторяет радиус окна, иначе
    тень окна просвечивает квадратными углами. */

@@ -53,6 +53,8 @@ APP_CLASS_DIALOG_ENTRY = "dialog-entry"
 APP_CLASS_DIALOG_FIXED = "dialog-fixed"
 APP_CLASS_DIALOG_ANIMATED = "dialog-animated"
 APP_CLASS_DIALOG_SAVE = "dialog-save-button"
+# Главная шапка окна (под ней — статичная чёрная линия 1 px, только у неё).
+APP_CLASS_MAIN_HEADER = "app-main-header"
 
 SIDEBAR_TITLE = "Мои заметки"
 
@@ -2155,6 +2157,7 @@ class NotesApplication(Adw.Application):
 
         # Шапка окна: слева кнопка сайдбара, затем название и кнопки справа.
         self.header = Adw.HeaderBar()
+        self.header.add_css_class(APP_CLASS_MAIN_HEADER)
         self.header.props.show_back_button = False
         # Кнопки управления окном — только здесь, справа. Слева libadwaita
         # сам рисует «зеркальный» WindowControls (кружки как у кнопок окна),
