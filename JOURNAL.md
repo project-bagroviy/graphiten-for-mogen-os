@@ -7,6 +7,7 @@
 
 Записи идут в хронологическом порядке, сверху — новые.
 
+- 2026-12-14 23:00 | lead | README (RU/EN): раздел «Инвентаризация» (✓/◑/✗ — есть/с оговоркой/нет), структура с LICENSE/desktop/screenshots, broadway-guard; CHANGELOG | -
 - 2026-12-14 22:48 | lead | README: раздел «Глядя в будущее» (готовность к C: таблицы, состояние полями, GObject-примитивы, сборка) перед «Требования»; «планируются к обновлению чаще»; CHANGELOG | 97c49cf
 - 2026-12-14 22:42 | lead | README.en.md → ENREADME.md (ссылки в README, PROJECT_MAP), уточнение «1.2.3 — активно развиваемая ветка» в README (RU/EN); CHANGELOG | -
 - 2026-12-14 22:29 | lead | лицензия GPL-3.0-only (GNU GPL v3): LICENSE, SPDX в src и tests, раздел «Лицензия» в README (RU/EN), запись в CHANGELOG; Graphiten 145039, deb 30264; run_all 28/28; install | -
