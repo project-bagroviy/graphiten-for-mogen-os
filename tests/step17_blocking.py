@@ -196,7 +196,68 @@ def main():
             pass
         pump(50)
 
+    # ---------- №1 P2-6: _safe_export_name по UTF-8 байтам ----------
+    f = app._safe_export_name
+    long_cyr = f("Ж" * 80)
+    check("7a _safe_export_name: 80 кириллических символов → ≤ 80 байт UTF-8",
+          len(long_cyr.encode("utf-8")) <= info.EXPORT_NAME_MAX and long_cyr
+          and len(long_cyr + ".pdf") <= 255,
+          f"bytes={len(long_cyr.encode('utf-8'))} chars={len(long_cyr)}")
+    check("7b _safe_export_name: латиница длиннее лимита → 80 байт (без обрезки символов)",
+          f("x" * 200) == "x" * info.EXPORT_NAME_MAX and len(f("x" * 200).encode()) == info.EXPORT_NAME_MAX)
+    check("7c _safe_export_name: имя + .pdf/.md ≤ 255 байт",
+          len(f("Ж" * 80).encode("utf-8")) + 4 <= 255)
+
+    # ---------- №1 P2-3/4: load_notes при недоступной папке ----------
+    import shutil as _sh
+    bad_dir = "/tmp/c2_badnotes_step17"
+    _sh.rmtree(bad_dir, ignore_errors=True)
+    open(bad_dir, "w").write("не каталог")  # файл на месте папки → makedirs/scandir падает
+    old_notes_dir = info.notes_dir
+    info.notes_dir = lambda: bad_dir
+    err = None
+    try:
+        app.notes.remove_all()
+        app.load_notes()
+    except Exception as exc:  # noqa: BLE001
+        err = f"{type(exc).__name__}: {exc}"
+    info.notes_dir = old_notes_dir
+    check("7d load_notes: недоступная папка (файл вместо каталога) не бросает исключение",
+          err is None, str(err))
+    check("7e load_notes: _load_error заполнен (тост покажет после окна)",
+          isinstance(app._load_error, str) and bool(app._load_error), str(app._load_error))
+    app._show_load_warnings()
+    check("7f после _show_load_warnings: _load_error сброшен", app._load_error is None)
+
+    # ---------- №1 P2-5: installer.uninstall при симлинк-папке ----------
+    import tempfile as _tf
+    import installer as installer_mod
+    tmpd = _tf.mkdtemp(prefix="c2_inst_")
+    real_data = os.path.join(tmpd, "real_data")
+    os.makedirs(real_data, exist_ok=True)
+    link_data = os.path.join(tmpd, "data_link")
+    os.symlink(real_data, link_data)
+    saved = (installer_mod.DATA_DIR, installer_mod.BIN_PATH, installer_mod.DESKTOP_PATH)
+    installer_mod.DATA_DIR = link_data
+    installer_mod.BIN_PATH = os.path.join(tmpd, "bin_graphiten")
+    installer_mod.DESKTOP_PATH = os.path.join(tmpd, "app.desktop")
+    ok_u, msg_u = installer_mod.uninstall()
+    installer_mod.DATA_DIR, installer_mod.BIN_PATH, installer_mod.DESKTOP_PATH = saved
+    check("7g installer.uninstall: симлинк-папка данных → (True, сообщение), цель цела",
+          ok_u is True and isinstance(msg_u, str) and msg_u
+          and not os.path.lexists(link_data) and os.path.isdir(real_data),
+          f"ok={ok_u} msg={msg_u!r} link={os.path.lexists(link_data)} real={os.path.isdir(real_data)}")
+    _sh.rmtree(tmpd, ignore_errors=True)
+    try:
+        os.remove(bad_dir)
+    except OSError:
+        pass
+
     # ---------- №4 B11: _open_files/on_export_pdf при ошибке сохранения — диалог ----------
+    # вернуть текущую заметку (7d очистила список)
+    app.notes.remove_all()
+    app.notes.append(na)
+    app.switch_to(na)
     na.text = "# A\nещё правка"
     na.modified = True
     app._write_file = lambda path, text: (False, "I/O error")

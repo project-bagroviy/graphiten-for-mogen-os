@@ -290,6 +290,9 @@ def main():
         pump(250)
         dlg = app.info_dialog
         check(f"3[{theme}] «Сведения»: Adw.Dialog создан", dlg is not None and type(dlg).__name__ == "Dialog")
+        pages = [w for w in walk(dlg) if type(w).__name__ == "PreferencesPage"] if dlg else []
+        check(f"3[{theme}] страница «Сведения» имеет title", bool(pages) and pages[0].get_title() == "Сведения",
+              pages[0].get_title() if pages else None)
         check(f"3[{theme}] set_title(«Сведения о заметке»)",
               dlg is not None and dlg.get_title() == "Сведения о заметке", repr(dlg.get_title() if dlg else None))
         rows = rows_of(dlg) if dlg else []
@@ -320,8 +323,10 @@ def main():
               and by_title["Символов"].get_subtitle() == "29",
               f"{by_title['Строк'].get_subtitle()} / {by_title['Слов'].get_subtitle()} / {by_title['Символов'].get_subtitle()}")
         size = os.path.getsize(os.path.join(notes, n.filename))
-        check(f"3[{theme}] Размер = N байт (= {size})", by_title["Размер"].get_subtitle() == f"{size} байт",
-              by_title["Размер"].get_subtitle())
+        expected_size = f"{size} байт" + ("а" if size % 10 in (2, 3, 4) and size % 100 not in (11, 12, 13, 14) else "")
+        check(f"3[{theme}] Размер = N байт(а) со склонением (= {expected_size})",
+              by_title["Размер"].get_subtitle() == expected_size,
+              f"{by_title['Размер'].get_subtitle()!r} != {expected_size!r}")
         check(f"3[{theme}] Путь = полный путь к файлу",
               by_title["Путь"].get_subtitle() == os.path.join(info.notes_dir(), n.filename),
               by_title["Путь"].get_subtitle())

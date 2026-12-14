@@ -600,6 +600,8 @@ class NotesApplication(Adw.Application):
         # Заметки, которые не удалось прочитать как UTF-8 (показаны с
         # заменой U+FFFD): показываем предупреждение после появления окна.
         self._load_warnings = []
+        # Ошибка чтения папки заметок при старте (None — всё ок).
+        self._load_error = None
 
         self.buffer = None
         self.text_view = None
@@ -703,6 +705,17 @@ class NotesApplication(Adw.Application):
         )
         self.install_action.connect("activate", self.on_install_toggled)
         self.add_action(self.install_action)
+        # Действия меню заметки: в C это GAction "note.rename/info/delete".
+        # Цель (заметка) — поле _menu_note: меню одно на приложение, строка
+        # списка переиспользуется для разных заметок.
+        for action_name, handler in (
+            ("note.rename", self.on_note_menu_rename),
+            ("note.info", self.on_note_menu_info),
+            ("note.delete", self.on_note_menu_delete),
+        ):
+            action = Gio.SimpleAction.new(action_name, None)
+            action.connect("activate", handler)
+            self.add_action(action)
         # Только после super().__init__(): до него GObject ещё не инициализирован.
         # Повторный запуск с файлом у живого экземпляра приходит сигналом
         # `open` (remote-вызов GApplication); локальный запуск — через do_open().
@@ -1029,7 +1042,11 @@ class NotesApplication(Adw.Application):
             print(message, file=sys.stderr)
 
     def _show_load_warnings(self):
-        """Одно предупреждение о заметках с битой кодировкой (после окна)."""
+        """Предупреждения после появления окна: недоступная папка заметок и
+        заметки с битой кодировкой."""
+        if self._load_error:
+            self.toast(f"Не удалось прочитать папку заметок: {self._load_error}")
+            self._load_error = None
         if not self._load_warnings:
             return
         count = len(self._load_warnings)
@@ -1042,12 +1059,19 @@ class NotesApplication(Adw.Application):
 
     def _safe_export_name(self, title):
         """Имя файла из заголовка заметки: без запрещённых символов,
-        управляющих символов, хвостовых точек/пробелов; не длиннее 80."""
+        управляющих символов, хвостовых точек/пробелов; не длиннее
+        EXPORT_NAME_MAX БАЙТ UTF-8 (а не символов: 80 кириллических
+        символов = 160 байт, а с .pdf — риск ENAMETOOLONG)."""
         name = re.sub(r'[\\/:*?"<>|]', "_", title)
         # Управляющие символы — в пробел, чтобы слова не слипались.
         name = re.sub(r"[\x00-\x1f]+", " ", name)
         name = " ".join(name.split()).strip(" .")
-        name = name[: info.EXPORT_NAME_MAX].rstrip(" .")
+        # Обрезаем по байтам, не разрывая многобайтный символ: хвост,
+        # не влезающий в лимит, отбрасываем по границе UTF-8.
+        encoded = name.encode("utf-8")
+        if len(encoded) > info.EXPORT_NAME_MAX:
+            name = encoded[: info.EXPORT_NAME_MAX].decode("utf-8", "ignore")
+        name = name.rstrip(" .")
         return name or "заметка"
 
     # ------------------------------------------------------------- lifecycle
@@ -1485,17 +1509,42 @@ class NotesApplication(Adw.Application):
         """
         if self.sidebar_paned is not None:
             self.sidebar_paned.stop_animation()
-        if self.buffer is not None:
-            # Подписки буфера связаны с его обработчиками-методами: при
-            # уничтожении окна буфер уходит вместе с TextView.
-            self.buffer = None
-        for attr in (
-            "text_view", "editor_box", "status_label", "stack", "selection",
-            "sidebar_stack", "sidebar_toolbar", "content_area",
-            "sidebar_paned", "header", "delete_button", "title_label",
-            "collapse_button", "toast_overlay", "font_dropdown", "line_tag",
-        ):
-            setattr(self, attr, None)
+        if self._open_idle_source:
+            GLib.source_remove(self._open_idle_source)
+            self._open_idle_source = 0
+        # Буфер уходит вместе с TextView (его подписки принадлежат окну).
+        self.buffer = None
+        # Явные присваивания (в C — последовательность `self->... = NULL`):
+        # поле, объявленное в структуре, легко сверить с этим списком.
+        self.text_view = None
+        self.editor_box = None
+        self.status_label = None
+        self.stack = None
+        self.selection = None
+        self.sidebar_stack = None
+        self.sidebar_toolbar = None
+        self.content_area = None
+        self.sidebar_paned = None
+        self.header = None
+        self.delete_button = None
+        self.title_label = None
+        self.collapse_button = None
+        self.toast_overlay = None
+        self.font_dropdown = None
+        self.line_tag = None
+        # Полёты/выделение/диалоги, привязанные к окну, тоже забываем.
+        self._hl_active = False
+        self._hl_start_line = -1
+        self._editor_margin = -1
+        self.loading = False
+        self._menu_note = None
+        self.note_menu = None
+        self.viewer_dialog = None
+        self.viewer_title_label = None
+        self.viewer_text_view = None
+        self.rename_dialog = None
+        self.info_dialog = None
+        self._viewer_request = None
 
     def on_window_destroy(self, window):
         # Уничтожение без close-request (выход приложения, принудительный
@@ -2660,27 +2709,17 @@ class NotesApplication(Adw.Application):
 
     # ------------------------------------------------------------ note menu
     #
-    # Меню — обычные кнопки в Gtk.Popover, обработчик один. В C это
-    # Gtk.PopoverMenu с GAction «note.rename/info/delete», где идентификатор
-    # заметки приходит аргументом действия, а не хранится в поле `_menu_note`.
-
-    MENU_ACTIONS = (
-        ("Переименовать", "_menu_rename"),
-        ("Сведения", "_menu_info"),
-        ("Удалить", "_menu_delete"),
-    )
+    # Меню заметки — Gtk.PopoverMenu с моделью Gio.Menu: пункты ссылаются на
+    # действия `app.note.rename` / `app.note.info` / `app.note.delete`
+    # (в C — те же GAction). Меню одно на приложение, текущая заметка —
+    # поле `_menu_note` (строка списка переиспользуется для разных заметок).
 
     def _build_note_menu(self):
-        popover = Gtk.Popover()
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
-        for edge in ("top", "bottom", "start", "end"):
-            getattr(box, f"set_margin_{edge}")(6)
-        for label, action_name in self.MENU_ACTIONS:
-            button = Gtk.Button(label=label, css_classes=["flat"])
-            button.set_halign(Gtk.Align.FILL)
-            button.connect("clicked", self._on_note_menu_action, action_name)
-            box.append(button)
-        popover.set_child(box)
+        menu = Gio.Menu()
+        menu.append("Переименовать", "app.note.rename")
+        menu.append("Сведения", "app.note.info")
+        menu.append("Удалить", "app.note.delete")
+        popover = Gtk.PopoverMenu.new_from_model(menu)
         popover.connect("closed", self._on_note_menu_closed)
         return popover
 
@@ -2691,13 +2730,25 @@ class NotesApplication(Adw.Application):
         self.note_menu.set_parent(button)
         self.note_menu.popup()
 
-    def _on_note_menu_action(self, _button, action_name):
-        self.note_menu.popdown()
-        getattr(self, action_name)()
+    def _close_note_menu(self):
+        if self.note_menu is not None:
+            self.note_menu.popdown()
 
     def _on_note_menu_closed(self, popover):
         if popover.get_parent() is not None:
             popover.unparent()
+
+    def on_note_menu_rename(self, _action, _param):
+        self._close_note_menu()
+        self._menu_rename()
+
+    def on_note_menu_info(self, _action, _param):
+        self._close_note_menu()
+        self._menu_info()
+
+    def on_note_menu_delete(self, _action, _param):
+        self._close_note_menu()
+        self._menu_delete()
 
     def _full_first_line(self, note):
         """Полная первая непустая строка заметки (без маркера «#»).
@@ -2893,10 +2944,10 @@ class NotesApplication(Adw.Application):
         if size is None:
             group.add(self._info_row("Размер", "не сохранён"))
         else:
-            group.add(self._info_row("Размер", f"{size} байт"))
+            group.add(self._info_row("Размер", self._format_bytes(size)))
         group.add(self._info_row("Путь", path))
 
-        page = Adw.PreferencesPage()
+        page = Adw.PreferencesPage(title="Сведения")
         page.add(group)
         scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
         scrolled.set_child(page)
@@ -2905,6 +2956,17 @@ class NotesApplication(Adw.Application):
         toolbar.set_content(scrolled)
         dialog.set_child(toolbar)
         return dialog
+
+    @staticmethod
+    def _format_bytes(size):
+        """Размер в байтах с правильным склонением: 1 байт, 2 байта, 5 байт."""
+        size = int(size)
+        tail = size % 100
+        if 11 <= tail <= 14:
+            word = "байт"
+        else:
+            word = {1: "байт", 2: "байта", 3: "байта", 4: "байта"}.get(tail % 10, "байт")
+        return f"{size} {word}"
 
     def _info_row(self, title, value, copyable=False):
         """Строка «Сведения»: подпись слева, значение справа (или копированием)."""
@@ -3235,12 +3297,18 @@ class NotesApplication(Adw.Application):
         а бэкап и просмотрщик вынесены из этого пути (idle / async).
         """
         directory = info.notes_dir()
-        os.makedirs(directory, exist_ok=True)
+        error = None
+        entries = []
         try:
+            os.makedirs(directory, exist_ok=True)
             entries = list(os.scandir(directory))
         except OSError as exc:
+            # Недоступная (или не созданная) папка заметок не должна
+            # прерывать старт: приложение работает, список пуст, после
+            # появления окна показываем предупреждение.
+            error = f"{exc.strerror or exc}"
             print(f"Не удалось прочитать папку заметок: {exc}", file=sys.stderr)
-            entries = []
+        self._load_error = error
         found = []
         for entry in entries:
             fname = entry.name

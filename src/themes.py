@@ -319,7 +319,7 @@ BASE_CSS = f"""
     font-weight: 600;
 }}
 .note-snippet {{
-    opacity: 0.6;
+    opacity: 0.75;
 }}
 .app-sidebar scrolledwindow {{
     background-color: transparent;

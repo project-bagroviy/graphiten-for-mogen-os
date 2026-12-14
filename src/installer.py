@@ -102,7 +102,7 @@ def install():
         _refresh_caches()
         return True, "Graphiten установлен в меню приложений"
     except OSError as exc:
-        return False, str(exc)
+        return False, exc.strerror or str(exc) or type(exc).__name__
 
 
 def uninstall():
@@ -111,14 +111,19 @@ def uninstall():
         return False, "Системную установку удаляют пакетным менеджером"
     try:
         for path in (BIN_PATH, DESKTOP_PATH):
-            if os.path.exists(path):
+            if os.path.lexists(path):
                 os.remove(path)
-        if os.path.isdir(DATA_DIR):
+        # Каталог данных — только настоящий каталог: симлинк (например,
+        # в ~/.local/lib) не можно удалить через rmtree — отвязываем сам
+        # симлинк, не трогая цель.
+        if os.path.islink(DATA_DIR):
+            os.unlink(DATA_DIR)
+        elif os.path.isdir(DATA_DIR):
             shutil.rmtree(DATA_DIR)
         _refresh_caches()
         return True, "Graphiten удалён из меню приложений"
     except OSError as exc:
-        return False, str(exc)
+        return False, exc.strerror or str(exc) or type(exc).__name__
 
 
 def _refresh_caches():
