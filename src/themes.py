@@ -366,6 +366,13 @@ headerbar button.dialog-save-button.dialog-animated:hover {{
 .dialog-content {{
     background-color: transparent;
 }}
+/* «Сведения»: кнопка копирования имени/пути — icon-кнопка 34×34 с обычным
+   hover; без дополнительных отступов, чтобы не раздувать строку. */
+button.info-copy-button {{
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+}}
 .dialog-caption {{
     font-weight: 600;
 }}

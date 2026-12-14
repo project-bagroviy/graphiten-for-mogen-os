@@ -55,6 +55,8 @@ APP_CLASS_DIALOG_ANIMATED = "dialog-animated"
 APP_CLASS_DIALOG_SAVE = "dialog-save-button"
 # Главная шапка окна (под ней — статичная чёрная линия 1 px, только у неё).
 APP_CLASS_MAIN_HEADER = "app-main-header"
+# Кнопка «Копировать имя файла» в «Сведениях» (крупная icon-кнопка).
+APP_CLASS_INFO_COPY = "info-copy-button"
 
 SIDEBAR_TITLE = "Мои заметки"
 
@@ -3288,11 +3290,16 @@ class NotesApplication(Adw.Application):
         if shown != value:
             row.set_tooltip_text(value)
         if copyable:
+            # Кнопка копирования — крупная (34×34, как штатная icon-кнопка
+            # libadwaita) с подсказкой; «голая» 24-пиксельная была мелкой.
             button = Gtk.Button(
                 icon_name="edit-copy-symbolic",
                 tooltip_text="Копировать имя файла",
                 valign=Gtk.Align.CENTER,
-                css_classes=["flat"],
+                css_classes=["flat", APP_CLASS_INFO_COPY],
+            )
+            button.set_size_request(
+                info.INFO_COPY_BUTTON_SIZE, info.INFO_COPY_BUTTON_SIZE
             )
             button.connect("clicked", self._copy_to_clipboard, value)
             row.add_suffix(button)

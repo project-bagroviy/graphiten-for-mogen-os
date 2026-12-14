@@ -169,6 +169,24 @@ def main():
               f"file={file_row[0].get_subtitle()[:40] if file_row else None} path_len={len(path_row[0].get_subtitle()) if path_row else None}")
         check(f"9[{theme}] при длинном имени content_height не растёт (≈478±3) и ≤ окно-48",
               ch2 <= 478 + info.INFO_DIALOG_TOP_PADDING + 3 and ch2 <= win_h - 48, f"ch2={ch2}")
+        # --- А3: ревизия мелочей «Сведений» ---
+        copy_btn = [w for w in walk(dlg) if type(w).__name__ == "Button"
+                    and w.get_icon_name() == "edit-copy-symbolic"]
+        check(f"8b[{theme}] кнопка копирования: 34×34, класс info-copy-button, тултип есть",
+              bool(copy_btn)
+              and tuple(copy_btn[0].get_size_request()) == (info.INFO_COPY_BUTTON_SIZE, info.INFO_COPY_BUTTON_SIZE)
+              and copy_btn[0].has_css_class("info-copy-button")
+              and copy_btn[0].get_tooltip_text() == "Копировать имя файла",
+              (tuple(copy_btn[0].get_size_request()), copy_btn[0].get_tooltip_text()) if copy_btn else None)
+        # Заголовок не дублируется: «Сведения» виден один раз (шапка), страница
+        # PreferencesPage title не рисует второй заголовок.
+        title_labels = [w for w in walk(dlg) if type(w).__name__ == "Label"
+                        and w.get_text() == "Сведения" and w.get_visible()]
+        check(f"8c[{theme}] заголовок «Сведения» не дублируется (один видимый, шапка)",
+              len(title_labels) == 1, str(len(title_labels)))
+        check(f"8d[{theme}] диалог «Сведения»: заголовок окна/props и can_close (Esc/клик мимо)",
+              dlg.get_title() == "Сведения о заметке" and dlg.get_can_close() is True,
+              f"{dlg.get_title()!r} can_close={dlg.get_can_close()}")
         close_dialog(dlg, app, "info_dialog")
         close_dialog(dlg2, app, "info_dialog")
 
@@ -224,6 +242,14 @@ def main():
               entry[0].measure(Gtk.Orientation.VERTICAL, -1)[:2] if entry else None)
         check(f"17[{theme}] content_height ≥ 150 (тело не сжато)", rd.get_content_height() >= 150,
               str(rd.get_content_height()))
+        # --- А3: ревизия мелочей «Переименовать» ---
+        check(f"17c[{theme}] «Переименовать»: заголовок шапки «Переименовать», can_close (Esc)",
+              rd.get_title() == "Переименовать" and rd.get_can_close() is True
+              and any(w.get_text() == "Переименовать" for w in rws if type(w).__name__ == "Label"),
+              f"{rd.get_title()!r} can_close={rd.get_can_close()}")
+        check(f"17d[{theme}] «Переименовать»: caption и placeholder «Название заметки» (как в GNOME)",
+              bool(entry) and entry[0].get_placeholder_text() == "Название заметки"
+              and any(w.get_text() == "Название заметки" for w in rws if type(w).__name__ == "Label"))
         content_boxes = [w for w in rws if type(w).__name__ == "Box" and w.has_css_class("dialog-content")]
         check(f"17b[{theme}] «Переименовать»: верхний отступ тела = RENAME_DIALOG_TOP_PADDING (> нижнего)",
               bool(content_boxes)
