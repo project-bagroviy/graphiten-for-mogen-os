@@ -1,21 +1,4 @@
 #!/usr/bin/env python3
-# -*- coding: utf-8 -*-
-"""Темы оформления.
-
-Тема — это НАБОР ДАННЫХ (палитра + признак схемы), а не набор CSS-строк.
-CSS собирается из палитры одной функцией `palette_css()`, поэтому любая правка
-цвета — в одном месте таблицы, а не в десяти CSS-блоках.
-
-Раскраска строится на CSS-классах, которые расставляет приложение
-(`app-window`, `app-sidebar`, `app-editor`, ...). Фоны и текст таких блоков
-берутся из палитры, а элементы внутри (кнопки, скроллбары, строки списка)
-раскрашивает libadwaita по текущей цветовой схеме — поэтому перекрытие
-штатных классов делается минимально и никогда для окна целиком: иначе в
-светлой теме фон окна остаётся системным, а панели книзу — тёмные от темы.
-
-В C это `static const Palette g_palettes[]` и `g_string_append_printf()`
-вместо форматирования строк: структура палитры переносится один в один.
-"""
 
 import gi
 
@@ -26,30 +9,11 @@ from gi.repository import Adw, Gdk, GLib, Gtk
 
 from info import LINE_HIGHLIGHT_FALLBACK
 
-# --------------------------------------------------------------------------
-# Палитра. None (или отсутствующий ключ) означает «не переопределять»:
-# тогда цвет остаётся системным, из libadwaita. Пары цветов проверены по
-# WCAG: текст/фон ≥ 7, подписи и текст на акценте/выделении ≥ 4.5
-# (проверяется в регрессии контраста тем).
-#
-#   bg           — фон окна
-#   sidebar_bg   — фон сайдбара
-#   editor_bg    — фон поля заметки (None = как у окна)
-#   fg           — основной текст
-#   dim_fg       — превью и статус
-#   border       — линии разделов
-#   accent       — акцент: выбранная строка, кнопки предложенных действий
-#   accent_fg    — текст/иконки на акценте
-#   hover        — наведение на строку списка
-#   selection    — выделение текста в заметке
-#   selection_fg — текст в выделении
-#   line_hl      — подсветка текущей строки редактора
-# --------------------------------------------------------------------------
 THEMES = {
     "system": {
         "name": "System",
         "scheme": Adw.ColorScheme.DEFAULT,
-        "palette": {},  # целиком на усмотрение системы
+        "palette": {},
     },
     "graphite": {
         "name": "Graphite",
@@ -59,8 +23,6 @@ THEMES = {
             "sidebar_bg": "#181825",
             "editor_bg": "#11111b",
             "fg": "#cdd6f4",
-            # dim_fg чуть светлее (#a0a6c0): на фоне наведения строки
-            # (#313244) прежний #9399b2 давал 4.45 < 4.5 WCAG AA.
             "dim_fg": "#a0a6c0",
             "border": "#313244",
             "accent": "#89b4fa",
@@ -219,39 +181,27 @@ THEMES = {
 
 THEME_ORDER = tuple(THEMES)
 DEFAULT_THEME = "system"
-# Варианты выбора темы для интерфейса: (id, подпись) в порядке списка.
 THEME_CHOICES = tuple((tid, THEMES[tid]["name"]) for tid in THEME_ORDER)
 
 
 def get_theme(theme_id):
-    """Тема по идентификатору; неизвестная — системная. Единственный откат."""
     return THEMES.get(theme_id) or THEMES[DEFAULT_THEME]
 
 
-# --------------------------------------------------------------------------
-# Таблица толщины верхней панели: маленькая < компактная < обычная.
-#   height     — высота шапки, px
-#   button     — минимальный размер кнопки, px
-#   wc_pad     — отступ кнопок управления окном, px
-#   btn_pad    — горизонтальный отступ кнопок-иконок (только для узких шапок)
-# --------------------------------------------------------------------------
 TOOLBAR_SIZES = {
     "small": {"height": 28, "button": 20, "wc_pad": 2, "btn_pad": 6},
     "compact": {"height": 34, "button": 22, "wc_pad": 3, "btn_pad": 6},
     "normal": {"height": 46, "button": 32, "wc_pad": 5, "btn_pad": 6},
 }
 
-# Радиусы и отступы — единые значения интерфейса.
 RADIUS_WINDOW = 12
 RADIUS_ROW = 8
 
 
 def palette_css(palette):
-    """CSS для одного набора цветов. Пустая палитра (тема System) — ''."""
     if not palette:
         return ""
     rules = [
-        # Фон окна и редактора.
         (".app-window {{ background-color: {bg}; color: {fg}; }}", ("bg", "fg")),
         (".app-window .app-editor, .app-editor {{ background-color: {bg}; color: {fg}; }}",
          ("bg", "fg")),
@@ -259,30 +209,22 @@ def palette_css(palette):
          "textview.app-mono {{ background-color: transparent; color: {fg}; }}", ("fg",)),
         ("textview text selection {{ background-color: {selection}; color: {selection_fg}; }}",
          ("selection", "selection_fg")),
-        # Сайдбар: фон и разделители.
-        # Цвет наследуется вглубь и НЕ перекрывает собственные правила
-        # libadwaita (кнопки, выделение) — иначе подсветки теряют акцент.
         (".app-sidebar {{ color: {fg}; background-color: {sidebar_bg}; }}",
          ("sidebar_bg", "fg")),
         (".app-sidebar headerbar {{ background-color: {sidebar_bg}; color: {fg}; "
          "border-bottom: 1px solid {border}; }}", ("sidebar_bg", "fg", "border")),
-        # Верхняя панель.
         ("headerbar {{ background-color: {sidebar_bg}; color: {fg}; "
          "border-bottom: 1px solid {border}; }}", ("sidebar_bg", "fg", "border")),
-        # Строки списка заметок.
         (".app-sidebar row:selected, .app-sidebar row:selected .note-title, "
          ".app-sidebar row:selected .note-snippet {{ background-color: {accent}; color: {accent_fg}; }}",
          ("accent", "accent_fg")),
         (".app-sidebar row:selected button {{ background-color: transparent; color: {accent_fg}; }}",
          ("accent_fg",)),
         (".app-sidebar row:hover:not(:selected) {{ background-color: {hover}; }}", ("hover",)),
-        # Текст и служебные подписи.
         (".note-title {{ color: {fg}; }}", ("fg",)),
         (".note-snippet {{ color: {dim_fg}; }}", ("dim_fg",)),
-        # Справочные элементы диалогов (листы libadwaita) — на системной палитре.
         (".app-reference, .app-reference textview {{ background-color: {editor_bg}; color: {fg}; }}",
          ("editor_bg", "fg")),
-        # Пустые состояния: фон под текстом страницы состояния.
         (".app-idle {{ background-color: {bg}; }}", ("bg",)),
     ]
     out = []
@@ -294,7 +236,6 @@ def palette_css(palette):
     return "\n".join(out) + "\n"
 
 
-# Общие правила, не зависящие от темы: скругления, кнопки, анимации.
 BASE_CSS = f"""
 /* Скругления углов окна и кнопок — остальное делает libadwaita. */
 /* Моноширинный шрифт для просмотра кода и текстовых файлов. */
@@ -495,8 +436,6 @@ def _escape_css_string(value):
 
 
 def font_css(family, size):
-    """Шрифт заметки. Размер в pt (как в настройке «13»); без единицы GTK
-    считает его в px и даёт другой масштаб."""
     return (
         'textview { font-family: "%s"; font-size: %dpt; }\n'
         % (_escape_css_string(family), int(size))
@@ -504,22 +443,12 @@ def font_css(family, size):
 
 
 def toolbar_css(size):
-    """Толщина верхней панели: штатные размеры кнопок и шапки.
-
-    Единственное место, где задаются размеры шапки: их задаёт CSS-провайдер
-    (в C — те же правила строкой через GString, без set_size_request).
-    Правила привязаны к главной шапке (класс app-main-header), поэтому
-    «Размер панели» не меняет шапку сайдбара/настроек/диалогов.
-    """
     spec = TOOLBAR_SIZES.get(size)
     if spec is None:
         return ""
     height = spec["height"]
     button = spec["button"]
     wc_pad = spec["wc_pad"]
-    # Только главная шапка (класс app-main-header): размер панели — это
-    # панель инструментов главного окна; шапка сайдбара («Мои заметки»),
-    # настройки и диалоги свой размер не меняют.
     hb = "toolbarview > .top-bar headerbar.app-main-header"
     btn_pad = f" padding: 2px {spec['btn_pad']}px;"
     return (
@@ -532,11 +461,6 @@ def toolbar_css(size):
 
 
 class ThemeManager:
-    """Применяет цветовую схему, CSS темы и шрифт одним провайдером.
-
-    Дисплей общий на всё приложение, поэтому менеджер один: в C это тоже
-    статическая функция, а не объект на каждое окно.
-    """
 
     def __init__(self):
         self.style = Adw.StyleManager.get_default()
@@ -550,8 +474,6 @@ class ThemeManager:
             return
         signature = (theme_id, font_family, font_size, toolbar_size)
         theme = get_theme(theme_id)
-        # Схему ставим всегда: после этого смены темы libadwaita разошлёт
-        # notify::dark, и элементы, раскрашенные штатными стилями, обновятся.
         self.style.set_color_scheme(theme["scheme"])
         if signature == self._signature and self.provider is not None:
             return
@@ -569,10 +491,6 @@ class ThemeManager:
                 self.provider,
                 Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
             )
-            # Часть правил опирается на системные цвета libadwaita
-            # (var(--accent-bg-color)). Запасной провайдер пригодится, если
-            # весь блок темы окажется нерабочим: тогда палитра ставится
-            # отдельно от общих правил.
             self.fallback_provider = Gtk.CssProvider()
             Gtk.StyleContext.add_provider_for_display(
                 display,
@@ -589,18 +507,7 @@ class ThemeManager:
             self.fallback_provider.load_from_string(palette_css(theme["palette"]))
 
 
-# --------------------------------------------------------------------------
-# Цвет подсветки текущей строки для Gtk.TextTag (Gdk.RGBA, а не строка CSS).
-# При смене темы берётся заново: apply_line_tag_color() перечитывает его по
-# palette["line_hl"] текущей темы.
-# --------------------------------------------------------------------------
 def line_highlight_rgba(theme_id):
-    """Цвет подсветки текущей строки из палитры темы.
-
-    У темы System (и у неизвестной) палитры нет — вместо прозрачного
-    «невидимого» цвета берём нейтральный полупрозрачный серый, который
-    читается и на светлом, и на тёмном фоне.
-    """
     rgba = Gdk.RGBA()
     value = get_theme(theme_id)["palette"].get("line_hl")
     rgba.parse(value or LINE_HIGHLIGHT_FALLBACK)
