@@ -2,7 +2,7 @@
 
 > **Experimental.** Work in progress; behavior and UI may change.
 > **Version 1.2.3 is the actively developed branch**: new features, fixes and
-> UI polish ship regularly.
+> UI polish are planned to update more often.
 
 A note editor for GNOME: GTK 4 + Libadwaita, Python 3, no network, no accounts.
 Notes are plain `.md`/`.txt` files; everything stays local.
@@ -33,6 +33,31 @@ Notes are plain `.md`/`.txt` files; everything stays local.
   the editor.
 
 What it does **not** do: cloud sync, plugins, encryption, full-text search.
+
+## Looking ahead
+
+Graphiten is written in Python (GTK 4 + Libadwaita via PyGObject), but the
+sources are kept ready for a C port. What that means in practice:
+
+- **Explicit tables and constants.** Settings are `SETTING_SPECS` with an
+  `enum SettingId`, themes are a `THEMES` palette table, sizes and limits live
+  in `info.py`. In C these become `const` arrays and enums; there is no second
+  list of defaults.
+- **State lives in fields.** No dictionary state: every object field is listed
+  and reset explicitly (`_reset_window_state`), signals are named methods, not
+  lambdas/closures.
+- **GObject-native primitives.** `GSource` (`timeout_add`/`idle_add`),
+  `Gtk.Widget.add_tick_callback`, `GAction`/`GSimpleAction`, virtual
+  `do_activate`/`do_open`/`do_window_removed` map 1:1 onto C.
+- **No Python magic in the UI:** `getattr`/`setattr` by string only in the
+  settings table, narrow `except`, no `monkeypatch`, no dynamic attributes.
+- **Deterministic build:** `build/build_single.py` bundles `src/*.py` into one
+  monolith and checks duplicate definitions and unresolved names; the result is
+  byte-for-byte reproducible.
+
+The port is planned incrementally (C + GTK4/Libadwaita): tables and constants
+stay as they are, widget/signal/state logic is written in C, and the Python
+version remains the test reference.
 
 ## Requirements
 
