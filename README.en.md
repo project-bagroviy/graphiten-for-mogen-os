@@ -1,0 +1,180 @@
+# Graphiten
+
+A note editor for GNOME: GTK 4 + Libadwaita, Python 3, no network, no accounts.
+Notes are plain `.md`/`.txt` files; everything stays local.
+
+*Русская версия: [README.md](README.md).*
+
+---
+
+## What it is
+
+- **Friction-free notes.** `Ctrl+N` and start typing. Files save themselves
+  (5 seconds after the last edit, on switching notes, on closing the window).
+- **Your data, locally.** Notes live in `~/.local/share/mogged_notes/` (XDG),
+  settings in `~/.config/mogged_notes/settings.json`. No cloud, no accounts,
+  no telemetry.
+- **Make it yours.** 10 themes (System, Graphite, Midnight, Chocolate, Light,
+  Ocean, Forest, Sunset, Lavender, Nord), font family and size, sidebar width
+  and side, top bar thickness, text column width, current-line highlight.
+- **Reading.** Built-in viewer for `.md` (basic markup), `.txt` and code;
+  `.pdf` opens in the system viewer.
+- **PDF export** via `Gtk.PrintOperation`.
+- **Three window states:** "No notes", empty background (nothing selected) and
+  the editor.
+
+What it does **not** do: cloud sync, plugins, encryption, full-text search.
+
+## Requirements
+
+- Debian/Ubuntu (or another distro with GTK 4.18 and Libadwaita 1.7)
+- Python 3.13 + PyGObject
+- Packages: `python3-gi`, `gir1.2-gtk-4.0`, `gir1.2-adw-1`, `gir1.2-pango-1.0`
+
+```bash
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-pango-1.0
+```
+
+## Installation
+
+**deb package** (system-wide):
+
+```bash
+sudo apt install ./graphiten_1.2.3_all.deb
+```
+
+**No root** — into `~/.local` (the `graphiten` command, menu entry, icon):
+
+```bash
+./install.sh
+```
+
+The same is available from inside the app: "Settings → Application → Install in GNOME".
+
+**Run from sources** (no install):
+
+```bash
+./run.sh              # or ./run.sh file.md
+./Graphiten           # the bundled monolith
+```
+
+## Running and using
+
+- `graphiten` opens the app; `graphiten file.md` opens the file in the viewer
+  (`%U` from the desktop entry works).
+- The installed copy lives in `~/.local/lib/graphiten/`; the menu entry is
+  `~/.local/share/applications/io.mogged.notes.desktop`.
+
+### Keyboard shortcuts
+
+| Keys | Action |
+|---|---|
+| `Ctrl+N` | New note |
+| `Ctrl+S` | Save the note as a file… |
+| `Ctrl+O` | Open file… |
+| `Ctrl+,` | Settings |
+| `Ctrl+Q` | Quit |
+| `Ctrl+P` | Export to PDF |
+| `F9` | Toggle sidebar |
+| `F11` | Fullscreen |
+| `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | Text zoom |
+
+The note "⋯" menu: "Rename", "Details", "Delete".
+
+### Settings
+
+Everything in the settings window applies live (theme, font, size, sidebar
+width, animation duration, toolbar, text column, margins, highlighting).
+"Detached settings window" makes settings independent of the main window.
+
+### Data
+
+| Path | What |
+|---|---|
+| `~/.local/share/mogged_notes/` | Notes (`.md`, `.txt`) |
+| `~/.config/mogged_notes/settings.json` | Settings |
+| `~/.cache/graphiten_notes/` | Backup of notes (made on every start) |
+| `~/.local/bin/graphiten` | Launch command |
+| `~/.local/share/applications/io.mogged.notes.desktop` | Menu entry |
+
+## Project layout
+
+```
+Graphiten/                       ← project folder
+├── README.md / README.en.md     ← this file and the Russian original
+├── Graphiten                    ← monolith (bundled src/*.py)
+├── graphiten_1.2.3_all.deb      ← deb package
+├── run.sh                       ← run from sources
+├── install.sh                   ← install into ~/.local
+├── JOURNAL.md                   ← change history (one line per step)
+├── src/                         ← sources
+│   ├── info.py                  ← identity, paths, constants
+│   ├── settings.py              ← SETTING_SPECS table + JSON
+│   ├── themes.py                ← 10 theme palettes + CSS generator
+│   ├── installer.py             ← install/uninstall in ~/.local
+│   └── main.py                  ← window, sidebar, editor, settings, printing
+├── build/                       ← build
+│   ├── build_single.py          ← bundle src → Graphiten (with lint)
+│   └── deb_build/               ← control, postinst, prerm, wrapper, icon
+├── tests/                       ← headless regression (run_all.sh)
+└── docs/                        ← PROJECT_MAP.md/.txt, CHANGELOG.md
+```
+
+## Building
+
+```bash
+python3 build/build_single.py                # → ./Graphiten (with duplicate/name lint)
+cd build/deb_build && TMPDIR=/tmp ./build_deb.sh
+cp graphiten_1.2.3_all.deb ../../            # put the deb in the project root
+./install.sh                                 # refresh ~/.local
+```
+
+`build_single.py` strips imports, orders modules by real dependencies, catches
+duplicate definitions (including class methods) and unresolved names; the build
+fails on any of these.
+
+## Tests
+
+```bash
+tests/run_all.sh          # all tests (~2–4 minutes): 23 step files + bundle smoke
+tests/run_all.sh step16   # only tests with "step16" in the name
+```
+
+Tests are fully headless: the runner starts its own `gtk4-broadwayd` on a free
+port, isolates `HOME`/`XDG_*` in `/tmp`, sets `GRAPHITEN_UNIQUE=0` and
+`GSETTINGS_BACKEND=memory`. Without `gtk4-broadwayd` the runner refuses to
+start; every test checks `GDK_BACKEND=broadway` itself, so no window appears on
+the real display. Tests never modify the repository.
+
+Coverage: sidebar animation (frames, duration, interruption, stress), opening
+files from the CLI, saving/deleting/write errors, dialogs and the note menu,
+themes and contrast, live settings, window re-creation, markdown limits,
+bundling and lint.
+
+## Documentation
+
+| File | What it is |
+|---|---|
+| [`docs/PROJECT_MAP.md`](docs/PROJECT_MAP.md) | project map: modules, functions, decisions, paths |
+| [`docs/PROJECT_MAP.txt`](docs/PROJECT_MAP.txt) | same as plain text |
+| [`docs/CHANGELOG.md`](docs/CHANGELOG.md) | version history |
+| [`JOURNAL.md`](JOURNAL.md) | chronological change log (one line per step) |
+| [`tests/README.md`](tests/README.md) | how to run the headless tests |
+
+## Design principles
+
+- **Minimal state, explicit data.** Settings are a `SETTING_SPECS` table,
+  themes are a palette table, constants live in `info.py`. In C these are
+  `const` arrays and enums.
+- **No Python magic in the UI.** No `getattr` by string names in menus or
+  properties, no monkeypatching; timers are `GSource`, actions are `GAction`.
+- **Errors reach the user.** A failed write shows a "Could not save" dialog
+  with Retry / Cancel / Close without saving instead of staying silent.
+- **Data is never lost.** Atomic writes (tmp + fsync + replace), unique note
+  names, backups on startup.
+- **The code is prepared for a C port.** Tables and constants everywhere, and
+  comments explain *why* (GTK4/libadwaita quirks).
+
+## License
+
+Not specified.
