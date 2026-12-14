@@ -45,7 +45,7 @@ def _system_install():
 def _desktop_source():
     """Готовый .desktop пакета — единственный источник ярлыка."""
     for candidate in (
-        os.path.join("/usr/share/applications", info.APP_DESKTOP_NAME),
+        os.path.join(info.SYSTEM_APPS_DIR, info.APP_DESKTOP_NAME),
         os.path.join(os.path.dirname(_source_dir()), info.APP_DESKTOP_NAME),
     ):
         if os.path.exists(candidate):

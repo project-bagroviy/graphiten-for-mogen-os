@@ -7,8 +7,14 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 APP_SRC_DIR="$(cd "$SCRIPT_DIR/../../src" && pwd)"   # src/
 
 PKG_NAME="graphiten"
-# Версия берётся из единственного источника — src/info.py.
-VERSION="$(python3 -c "import sys; sys.path.insert(0, '$SCRIPT_DIR/../../src'); import info; print(info.APP_VERSION)")"
+# Версия берётся из единственного источника — src/info.py. Читаем строкой
+# (без импорта и без подстановки пути в Python-код: путь с апострофом не
+# ломает сборку).
+VERSION="$(sed -n 's/^APP_VERSION = "\(.*\)"$/\1/p' "$APP_SRC_DIR/info.py" | head -1)"
+if [ -z "$VERSION" ]; then
+    echo "Ошибка: не удалось прочитать APP_VERSION из $APP_SRC_DIR/info.py" >&2
+    exit 1
+fi
 ARCH="all"
 
 BUILD_DIR="$SCRIPT_DIR/build"

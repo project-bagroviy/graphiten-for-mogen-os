@@ -2,6 +2,25 @@
 
 ## 1.2.3
 
+**Чистка по замечаниям приёмки (№4)**
+- Комментарии и docstring приведены в соответствие коду: ссылка на
+  `EDITOR_WIDTHS` (есть `editor_width` в `SETTINGS_SPECS`), px/pt в
+  `font_css`, формулировки `toolbar_css` и подсветки строки, `_file_path`.
+- Мёртвый код удалён: `on_reset_settings` (API без UI), поля
+  `rename_entry`/`rename_save_button` (тесты ищут виджеты по дереву),
+  `_launch_files` переименовано в `_opened_from_cli` (намеренное состояние —
+  окно уже подготовлено `do_open`).
+- `/usr/share/applications` вынесено в `info.SYSTEM_APPS_DIR` (main и
+  installer); `build/deb_build/control` — `Version: 1.2.3` (совпадает с
+  `APP_VERSION`); `build_deb.sh` читает версию из `info.py` строкой (без
+  подстановки пути в Python-код — путь с апострофом не ломает сборку).
+- Линт сборки: `import` в классе не считается дублем; `unresolved_names`
+  понимает `match/case` (захваты паттернов) и импорты в классе.
+- `PROJECT_MAP.md/.txt`: список `SETTINGS_IMMEDIATE`, опечатка, полный
+  список CSS-классов, убраны личные пути.
+- Тесты: `step4_lint` (+4 проверки линта), `step11c_hardening` (+сверка
+  `control Version == APP_VERSION`), `step12/step13/step3` под новые имена.
+
 **Исправления блокирующих находок приёмки (фаза 3, №5/№4/№3)**
 - Просмотрщик Markdown больше не вешает UI на файлах с «непарсенными» `<`:
   разметка применяется к файлам ≤ 256 КБ, а паттерны ограничены по длине

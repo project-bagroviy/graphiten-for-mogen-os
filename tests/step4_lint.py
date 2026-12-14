@@ -78,6 +78,10 @@ def main():
             "    @v.setter\n    def v(self, x): pass\n"
             "    @v.deleter\n    def v(self): pass\n"),
         "повторное присваивание атрибута в классе": "class Y:\n    x = 1\n    x = 2\n",
+        "import в классе (легальная привязка атрибута)": (
+            "class A:\n    import os\n    from math import pi\n"),
+        "одинаковые имена в разных ветках if/else": (
+            "if True:\n    def f(): pass\nelse:\n    def f(): pass\n"),
     }
     for title, code in ok_cases.items():
         got = bs.lint_definitions(code, "t.py")
@@ -94,6 +98,27 @@ def main():
     dups = bs.lint_definitions(broken, "main.py")
     check("искусственный дубль метода ловится (main.py)",
           len(dups) == 1 and dups[0][1] == "NotesApplication.on_editor_allocated", str(dups))
+
+    # 5b) unresolved_names: match/case не дайт ложных, import в классе определяется.
+    src_match = (
+        "def f(x):\n"
+        "    match x:\n"
+        "        case {'a': v, **rest}:\n"
+        "            return v, rest\n"
+        "        case [a, *b]:\n"
+        "            return a, b\n"
+        "        case str() as s:\n"
+        "            return s\n"
+        "    return None\n"
+        "class C:\n"
+        "    import os as _os\n"
+        "    def g(self):\n"
+        "        return _os.sep\n")
+    check("unresolved_names: match/case и import в классе не дают ложных",
+          bs.unresolved_names(src_match) == set(), str(bs.unresolved_names(src_match)))
+    src_broken = "def f():\n    return undefined_name\n"
+    check("unresolved_names: реально неопределённое имя лоцится",
+          "undefined_name" in bs.unresolved_names(src_broken))
 
     # 6) Реальный запуск сборки в /tmp-копии проекта с дублем → exit != 0.
     tmp = tempfile.mkdtemp(prefix="coord4_")

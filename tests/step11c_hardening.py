@@ -121,6 +121,10 @@ def main():
     control = open(os.path.join(REPO, "build/deb_build/control"), encoding="utf-8").read()
     check("3  control: Description — Graphiten (не Graphite)", "Description: Graphiten" in control
           and "Graphite note" not in control)
+    import re as _re
+    m = _re.search(r"^Version:\s*(\S+)", control, _re.M)
+    check("3  control: Version в репозитории == APP_VERSION (не 1.2.1)",
+          m is not None and m.group(1) == info.APP_VERSION, m.group(1) if m else None)
 
     # --- 4. A30: горизонтальный скролл не зумит.
     app = M.NotesApplication()

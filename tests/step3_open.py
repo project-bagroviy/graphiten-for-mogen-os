@@ -6,7 +6,7 @@
 вызывается. Проверки:
 - flags содержат HANDLES_OPEN (unique и NON_UNIQUE);
 - do_open(Gio.File) → возвращает True, окно показано (visible + _apply_window_state),
-  viewer создан, _launch_files=True;
+  viewer создан, _opened_from_cli=True;
 - несколько файлов → viewer последнего, окно не пересоздано;
 - несуществующий файл → тост, viewer не создан;
 - file:// URI → нормализуется в путь;
@@ -94,7 +94,7 @@ def main():
     check("(a) do_open вернул True", res is True, repr(res))
     check("(a) окно создано и показано (visible=True)", app.window is not None and app.window.get_visible(),
           f"win={app.window is not None} visible={app.window.get_visible() if app.window else None}")
-    check("(a) _launch_files=True", app._launch_files is True)
+    check("(a) _opened_from_cli=True", app._opened_from_cli is True)
     # ШАГ 10: чтение файла для просмотрщика асинхронное — даём колбэку отработать.
     pump(200)
     check("(a) viewer_dialog создан", getattr(app, "viewer_dialog", None) is not None)

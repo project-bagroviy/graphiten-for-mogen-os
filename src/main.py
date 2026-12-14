@@ -60,8 +60,8 @@ SIDEBAR_TITLE = "Мои заметки"
 DIALOG_BUTTON_WIDTH = 96
 DIALOG_BUTTON_HEIGHT = 28
 
-# Доля ширины редактора, занятая текстом (ключи совпадают с EDITOR_WIDTHS
-# в settings.py; для C это enum + таблица долей).
+# Доля ширины редактора, занятая текстом (ключи совпадают с вариантами
+# поля editor_width в settings.CHOICES; для C это enum + таблица долей).
 EDITOR_WIDTH_FRACTIONS = {"narrow": 0.5, "medium": 0.7, "wide": 1.0}
 
 
@@ -627,14 +627,12 @@ class NotesApplication(Adw.Application):
         self._menu_note = None
         # Открытые диалоги заметки: переименование и «Сведения».
         self.rename_dialog = None
-        self.rename_entry = None
-        self.rename_save_button = None
         self.info_dialog = None
 
         # Запуск с файлами (`graphiten file.md`): при активации не открываем
         # последнюю заметку и не показываем главное окно — open() приходит
         # отдельно и показывает просмотрщик.
-        self._launch_files = False
+        self._opened_from_cli = False
         # Подготовка к выходу (сохранение, настройки). Повторная активация
         # во время неё, как и мигание окна в панели, не должна отменять выход.
         self._shutting_down = False
@@ -941,7 +939,7 @@ class NotesApplication(Adw.Application):
             self.build_window()
         # do_activate() не должен пересоздавать окно/переоткрывать заметку,
         # если активация придёт позже (клик по иконке у живого экземпляра).
-        self._launch_files = True
+        self._opened_from_cli = True
         self._apply_window_state()
         self._open_files(files)
         return True
@@ -960,7 +958,7 @@ class NotesApplication(Adw.Application):
         files = list(files)[:n_files]
         if self.window is None:
             self.build_window()
-            self._launch_files = True
+            self._opened_from_cli = True
             self._apply_window_state()
         self._open_files(files)
 
@@ -1176,7 +1174,7 @@ class NotesApplication(Adw.Application):
             return
         # Окно уже подготовлено do_open() (запуск с файлами): активация
         # приходит позже (клик по иконке) — только показать его.
-        if self._launch_files:
+        if self._opened_from_cli:
             if self.window is not None and not self.window.get_visible():
                 self.window.present()
             return
@@ -1235,7 +1233,7 @@ class NotesApplication(Adw.Application):
         if not desktop_dir or not os.path.isdir(desktop_dir):
             return
         target = os.path.join(desktop_dir, info.APP_DESKTOP_NAME)
-        source = os.path.join("/usr/share/applications", info.APP_DESKTOP_NAME)
+        source = os.path.join(info.SYSTEM_APPS_DIR, info.APP_DESKTOP_NAME)
         if not os.path.exists(source):
             return
         if os.path.exists(target):
@@ -2368,8 +2366,9 @@ class NotesApplication(Adw.Application):
     def _file_path(source):
         """Путь файла из Gio.File / URI (`file:///…`) / строки-пути.
 
-        Возвращает None для не-локальных файлов (gvfs и т.п.): их путь не
-        отображается в файловую систему, но URI эквивалентен.
+        Возвращает None для не-локальных файлов (gvfs и т.п.): локального
+        пути у них нет (get_path() → None), но есть URI — открываем его
+        системным приложением.
         """
         if isinstance(source, Gio.File):
             return source.get_path()
@@ -2610,19 +2609,6 @@ class NotesApplication(Adw.Application):
         else:
             win.fullscreen()
 
-    def on_reset_settings(self, *_args):
-        for field, value in DEFAULTS.items():
-            setattr(self.settings, field, value)
-        self.flush_settings()
-        # Окно настроек не пересоздаём: закрываем и предлагаем открыть заново.
-        # Виджеты берут значения из той же таблицы, поэтому после успешного
-        # сброса всё встанет на места.
-        win = self.prefs_window
-        self.prefs_window = None
-        if win is not None:
-            win.close()
-        self.toast("Настройки сброшены")
-
     def on_prefs_close(self, window):
         # В GTK4 окно после закрытия уничтожается: ссылку нужно забыть,
         # иначе следующее Ctrl+, откроет мёртвое окно (или ничего не покажет)
@@ -2792,8 +2778,6 @@ class NotesApplication(Adw.Application):
         content.append(entry)
         toolbar.set_content(content)
         dialog.set_child(toolbar)
-        self.rename_entry = entry
-        self.rename_save_button = save_button
 
         def update_save_button(*_args):
             # Пустое название (или одни пробелы) не сохраняем: кнопка
@@ -2824,8 +2808,6 @@ class NotesApplication(Adw.Application):
         """Диалог переименования закрыт: забыть ссылки на него."""
         if self.rename_dialog is dialog:
             self.rename_dialog = None
-            self.rename_entry = None
-            self.rename_save_button = None
 
     def rename_note(self, note, title):
         """Переименование меняет первую непустую строку заметки (её и

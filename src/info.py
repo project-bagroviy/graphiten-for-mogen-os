@@ -17,6 +17,9 @@ APP_NAME = "Graphiten"
 APP_VERSION = "1.2.3"
 APP_DESKTOP_NAME = APP_ID + ".desktop"
 
+# Системная папка ярлыков (deb-пакет кладёт .desktop сюда).
+SYSTEM_APPS_DIR = "/usr/share/applications"
+
 # Папка в XDG_DATA_HOME и XDG_CONFIG_HOME. Не переводить: это часть пути к
 # данным пользователя, и переименование потеряет существующие заметки.
 DATA_DIRNAME = "mogged_notes"

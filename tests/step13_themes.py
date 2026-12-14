@@ -230,8 +230,15 @@ def main():
         pump(200)
         dlg = app.rename_dialog
         check(f"e[{tid}] диалог переименования создан", dlg is not None)
-        entry = app.rename_entry
-        save_b = app.rename_save_button
+        # поля rename_entry/rename_save_button удалены (мёртвый код) —
+        # ищем Entry и кнопку «Сохранить» по дереву диалога
+        entry = None
+        save_b = None
+        for w in walk(dlg):
+            if type(w).__name__ == "Entry" and entry is None:
+                entry = w
+            if type(w).__name__ == "Button" and w.get_label() == "Сохранить":
+                save_b = w
         try:
             rect = Gdk.Rectangle()
             rect.x, rect.y, rect.width, rect.height = 0, 0, 460, 300

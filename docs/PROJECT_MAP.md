@@ -59,8 +59,8 @@ Graphiten — минималистичный, но глубоко настраи
 
 ### Откуда взялась эта папка
 
-Раньше исходники жили в `/home/pioner/crc_dsh/notes_app/`, а готовые артефакты — в `~/Документы/Graphiten/`.
-Теперь **всё живёт только здесь**, в `/home/pioner/Документы/Graphiten/`:
+Исходники, сборка и артефакты живут в одном месте — в папке проекта
+(`~/Документы/Graphiten/`):
 
 - исходники → `src/`, сборка → `build/`, документация → `docs/`;
 - старая папка `~/crc_dsh` удалена;
@@ -127,7 +127,9 @@ Graphiten — минималистичный, но глубоко настраи
   Есть запасной провайдер: если система не прислала какую-то CSS-переменную
   libadwaita, GTK отбросил бы весь блок — тогда палитра ставится отдельно.
 - Классы, которые ставит приложение: `app-window`, `app-sidebar`, `app-editor`,
-  `app-idle`, `app-mono` (+ `is-fullscreen`, `prefs-window`).
+  `app-idle`, `app-mono`, `app-reference` (+ `is-fullscreen`, `prefs-window`,
+  `dialog-content`, `dialog-entry`, `dialog-fixed`, `dialog-animated`,
+  `dialog-save-button`, `dialog-caption`).
 
 ### 3.4. `src/main.py` — приложение
 
@@ -185,8 +187,9 @@ Graphiten — минималистичный, но глубоко настраи
   превью пересчитываются сразу, строка списка обновляется через сигналы.
 - `on_autosave_timer()` — раз в 5 секунд, если прошло ≥5 с с последней правки.
 - Настройки сохраняются при закрытии окна и при выходе (обработчик сигнала
-  `shutdown`); `last_note` и `detach_settings_window` пишутся сразу,
-  остальные изменения — с задержкой 250 мс (`set_setting` → GSource).
+  `shutdown`); `theme`, `sidebar_collapsed`, `detach_settings_window` и
+  `last_note` пишутся сразу, остальные изменения — с задержкой 250 мс
+  (`set_setting` → GSource; `SETTINGS_IMMEDIATE`).
 - `_backup_notes()` — копия `.md`/`.txt` в `~/.cache/graphiten_notes`,
   выполняется в idle после первого кадра (`_apply_window_state` →
   `GLib.idle_add`, один раз за процесс).
@@ -232,7 +235,7 @@ Graphiten — минималистичный, но глубоко настраи
 - `build/build_single.py` — склеивает `info.py`, `settings.py`, `themes.py`,
   `installer.py` и `main.py` в один исполняемый файл `Graphiten` в корне проекта.
   Импорты вырезаются по AST; перед сборкой проверяются повторные определения
-  (повторное определение молча перкрывает первое — в C это ошибка компиляции).
+  (повторное определение молча перекрывает первое — в C это ошибка компиляции).
 - `build/deb_build/build_deb.sh` — собирает `graphiten_<версия>_all.deb`:
   код в `/usr/share/mogged-notes/` (включая `info.py` и `installer.py`),
   обёртка `/usr/bin/graphiten`, ярлык и иконка, `postinst`/`prerm`.

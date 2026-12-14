@@ -102,6 +102,10 @@ def _duplicate_names(body, scope, module, seen_scope, duplicates):
             names = [t.id for t in node.targets if isinstance(t, ast.Name)]
         elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name)                 and not in_class:
             names = [node.target.id]
+        elif isinstance(node, (ast.Import, ast.ImportFrom)):
+            # Импорт в теле класса — легальная Python-конструкция (привязка
+            # атрибута класса), не дубль определения.
+            continue
         for item in names:
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) \
                     and _is_property_accessor(node, item):
@@ -300,11 +304,25 @@ def unresolved_names(source):
     defined = set(dir(builtins)) | {"__name__", "__doc__", "__file__"}
 
     def walk_local(node):
-        """Обход в пределах одного пространства имён функции: вложенные
-        функции и классы — отдельные пространства, их тела не спускаем."""
+        """Обход в пределах одного пространства имён: тела вложенных функций
+        не спускаем (своя область), а вот тело класса проверяем на импорты и
+        присваивания (это атрибуты класса) и на паттерны match/case."""
         for child in ast.iter_child_nodes(node):
-            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 defined.add(child.name)
+                continue
+            if isinstance(child, ast.ClassDef):
+                defined.add(child.name)
+                for sub in ast.iter_child_nodes(child):
+                    if isinstance(sub, (ast.Import, ast.ImportFrom)):
+                        for alias in sub.names:
+                            defined.add(alias.asname or alias.name.split(".")[0])
+                    elif isinstance(sub, ast.Assign):
+                        for t in sub.targets:
+                            if isinstance(t, ast.Name):
+                                defined.add(t.id)
+                    elif isinstance(sub, ast.AnnAssign) and isinstance(sub.target, ast.Name):
+                        defined.add(sub.target.id)
                 continue
             yield child
             yield from walk_local(child)
@@ -322,6 +340,12 @@ def unresolved_names(source):
                 defined.add(child.name)
             elif isinstance(child, (ast.Global, ast.Nonlocal)):
                 defined.update(child.names)
+            elif isinstance(child, ast.MatchAs) and child.name:
+                defined.add(child.name)
+            elif isinstance(child, ast.MatchStar) and child.name:
+                defined.add(child.name)
+            elif isinstance(child, ast.MatchMapping) and child.rest:
+                defined.add(child.rest)
 
     collect(tree)
     for node in ast.walk(tree):
@@ -344,6 +368,12 @@ def unresolved_names(source):
                             defined.add(alias.asname or alias.name.split(".")[0])
                     elif isinstance(child, ast.ExceptHandler) and child.name:
                         defined.add(child.name)
+                    elif isinstance(child, ast.MatchAs) and child.name:
+                        defined.add(child.name)
+                    elif isinstance(child, ast.MatchStar) and child.name:
+                        defined.add(child.name)
+                    elif isinstance(child, ast.MatchMapping) and child.rest:
+                        defined.add(child.rest)
         elif isinstance(node, ast.ClassDef):
             defined.add(node.name)
     used = {node.id for node in ast.walk(tree)

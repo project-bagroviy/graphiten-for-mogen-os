@@ -237,8 +237,8 @@ def main():
         pump(250)
         check(f"2[{theme}] Enter: текст сохранён со strip", n.text.split("\n")[0] == "Новое имя",
               repr(n.text[:30]))
-        check(f"2[{theme}] после закрытия rename_dialog/rename_entry сброшены",
-              app.rename_dialog is None and app.rename_entry is None, str(app.rename_dialog))
+        check(f"2[{theme}] после закрытия rename_dialog сброшен",
+              app.rename_dialog is None, str(app.rename_dialog))
         check(f"2[{theme}] файл записан на диске",
               open(os.path.join(notes, n.filename), encoding="utf-8").read() == n.text)
         # неизменённый текст — не помечает modified и не тостит «переименована»
