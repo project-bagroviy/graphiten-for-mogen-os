@@ -37,7 +37,7 @@ Graphiten — минималистичный, но глубоко настраи
 ├── io.mogged.notes.desktop       ← ЕДИНСТВЕННЫЙ ярлык меню приложений
 ├── README.md / README.en.md      ← описание проекта (RU + EN)
 ├── JOURNAL.md                    ← хронология изменений (строка на шаг)
-├── tests/                        ← headless-регрессия (run_all.sh, 24 step-файла + smoke)
+├── tests/                        ← headless-регрессия (run_all.sh, 25 step-файлов + smoke)
 ├── src/                          ← ИСХОДНИКИ
 │   ├── info.py                   ← идентичность, пути, пределы, печатная геометрия
 │   ├── settings.py               ← таблица настроек SETTING_SPECS + JSON
