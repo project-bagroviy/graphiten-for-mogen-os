@@ -43,15 +43,12 @@ from themes import THEMES, THEME_ORDER, ThemeManager, line_highlight_rgba
 # ровно на эти имена.
 APP_CLASS_WINDOW = "app-window"
 APP_CLASS_SIDEBAR = "app-sidebar"
-APP_CLASS_SIDEBAR_TRACK = "app-sidebar-track"
 APP_CLASS_EDITOR = "app-editor"
 APP_CLASS_IDLE = "app-idle"
 APP_CLASS_FULLSCREEN = "is-fullscreen"
 APP_CLASS_PREFS_WINDOW = "prefs-window"
 APP_CLASS_REFERENCE = "app-reference"
 APP_CLASS_MONO = "app-mono"
-APP_CLASS_ADVANCED = "advanced-settings"
-APP_CLASS_ADVANCED_WARNING = "advanced-warning"
 # Классы диалога переименования (стили — в BASE_CSS, themes.py).
 APP_CLASS_DIALOG_ROOT = "dialog-root"
 APP_CLASS_DIALOG_CONTENT = "dialog-content"
@@ -1496,15 +1493,7 @@ class NotesApplication(Adw.Application):
 
         # --- Расширенные возможности (Advanced)
         group_advanced = Adw.PreferencesGroup(title="Расширенные возможности")
-        group_advanced.add_css_class(APP_CLASS_ADVANCED)
-
-        advanced_info = Adw.ActionRow(
-            title="Расширенные возможности",
-            subtitle="Настройки для опытных пользователей. Изменяйте на свой страх и риск."
-        )
-        advanced_info.add_css_class(APP_CLASS_ADVANCED_WARNING)
-        group_advanced.add(advanced_info)
-
+        
         # Длительность анимации сайдбара.
         anim_duration_spin = self._spin("sidebar_animation_duration")
         anim_duration_row = Adw.ActionRow(

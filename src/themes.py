@@ -269,7 +269,6 @@ def palette_css(palette):
          ("accent", "accent_fg")),
         (".app-sidebar row:selected button {{ background-color: transparent; color: {accent_fg}; }}",
          ("accent_fg",)),
-        (".app-sidebar, .app-sidebar-track {{ border: 1px solid {border}; }}", ("border",)),
         (".app-sidebar row:hover:not(:selected) {{ background-color: {hover}; }}", ("hover",)),
         # Текст и служебные подписи.
         (".note-title {{ color: {fg}; }}", ("fg",)),
@@ -294,23 +293,7 @@ def palette_css(palette):
 
 # Общие правила, не зависящие от темы: скругления, кнопки, анимации.
 BASE_CSS = f"""
-/* Сайдбар: панель уезжает/приезжает при сворачивании (transition на
-   ширине её содержимого); длительность — класс ".duration-N". */
-.app-sidebar-track {{
-    transition: all 300ms ease-in-out;
-}}
-.duration-100 {{ transition: all 100ms ease-in-out; }}
-.duration-200 {{ transition: all 200ms ease-in-out; }}
-.duration-300 {{ transition: all 300ms ease-in-out; }}
-.duration-400 {{ transition: all 400ms ease-in-out; }}
-.duration-500 {{ transition: all 500ms ease-in-out; }}
-.duration-600 {{ transition: all 600ms ease-in-out; }}
-.duration-700 {{ transition: all 700ms ease-in-out; }}
-.duration-800 {{ transition: all 800ms ease-in-out; }}
-.duration-900 {{ transition: all 900ms ease-in-out; }}
-.duration-1000 {{ transition: all 1000ms ease-in-out; }}
-.no-animation {{ transition: none; }}
-
+/* Скругления углов окна и кнопок — остальное делает libadwaita. */
 /* Моноширинный шрифт для просмотра кода и текстовых файлов. */
 .app-mono {{
     font-family: Monospace;
