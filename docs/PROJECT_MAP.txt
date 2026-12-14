@@ -108,9 +108,11 @@ src/main.py — основной код
     _update_window_shape()  класс is-fullscreen для скруглений окна
 
 src/settings.py
+  SETTING_* / SettingId  int-идентификаторы полей настроек (14 шт.)
+  SETTING_FIELDS        порядок полей = порядок SETTING_SPECS; field_name(id)
   SETTING_SPECS         одна таблица: field, prop, type, default,
                         range/choices, step — свойства, дефолты, валидация,
-                        диапазоны спин-кнопок
+                        диапазоны спин-кнопок; приём по id и по имени
   CHOICES               варианты ComboRow (тема — из THEMES)
   Settings(GObject.Object)  свойства из таблицы, sidebar_width (315)
   load()/save()         чтение и атомарная запись JSON с валидацией
@@ -157,5 +159,6 @@ F9            показать/скрыть сайдбар
 F11           полный экран
 Ctrl++/-/0    масштаб шрифта
 Ctrl+колесо   масштаб шрифта
+Ctrl+Q        выход
 Ctrl+O        открыть файл во встроенном просмотрщике
 Esc           закрыть окно настроек

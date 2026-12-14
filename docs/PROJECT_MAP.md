@@ -103,6 +103,10 @@ Graphiten — минималистичный, но глубоко настраи
 
 ### 3.2. `src/settings.py` — настройки
 
+- `SETTING_*` (14 int-констант, `SettingId`) и `SETTING_FIELDS` — порядок полей
+  совпадает с `SETTING_SPECS`; `field_name(id)` — имя по id. Сигналы/спины/комбо
+  и `set_setting()` работают через id (в C — `enum SettingId`); для совместимости
+  `set_setting()` принимает и строку-имя.
 - `SETTING_SPECS` — таблица: `field` (имя атрибута), `prop` (имя GObject-свойства),
   `type`, `default`, `range` (для int) или `choices` (для выбора из `CHOICES`).
   Из неё же выводятся `DEFAULTS` и проверка `coerce()`.
@@ -131,9 +135,11 @@ Graphiten — минималистичный, но глубоко настраи
   Есть запасной провайдер: если система не прислала какую-то CSS-переменную
   libadwaita, GTK отбросил бы весь блок — тогда палитра ставится отдельно.
 - Классы, которые ставит приложение: `app-window`, `app-sidebar`, `app-editor`,
-  `app-idle`, `app-mono`, `app-reference` (+ `is-fullscreen`, `prefs-window`,
-  `dialog-content`, `dialog-entry`, `dialog-fixed`, `dialog-animated`,
-  `dialog-save-button`, `dialog-caption`).
+  `app-idle`, `app-mono`, `app-reference`, `app-main-header` (шапка главного
+  окна — под ней 1 px чёрная полоса), `info-copy-button` (кнопка копирования
+  в «Сведениях») (+ `is-fullscreen`, `prefs-window`, `dialog-content`,
+  `dialog-entry`, `dialog-fixed`, `dialog-animated`, `dialog-save-button`,
+  `dialog-caption`).
 
 ### 3.4. `src/main.py` — приложение
 

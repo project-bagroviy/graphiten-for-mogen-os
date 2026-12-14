@@ -306,6 +306,12 @@ def main():
     pump(50)
 
     fails = [r for r in RESULTS if not r[1]]
+    # Уборка временного каталога, созданного install.sh-проверкой.
+    try:
+        import shutil as _sh
+        _sh.rmtree(_base11c, ignore_errors=True)
+    except Exception:
+        pass
     print(f"\nstep11c: ИТОГО: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS")
     for name, _, detail in fails:
         print("  FAILED:", name, detail)
