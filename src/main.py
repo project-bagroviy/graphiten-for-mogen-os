@@ -451,15 +451,13 @@ class SidebarSplit:
         width = self._anim_from + (self._anim_to - self._anim_from) * self._ease(u)
         if u >= 1.0:
             width = self._anim_to
-        self._set_display_width(width)
         if u >= 1.0:
+            # Последний кадр — точная целевая ширина (0 или полная).
             self._anim_source = 0
             self._animating = False
-            if not self._want_revealed:
-                self._set_display_width(0.0)
-            else:
-                self._set_display_width(self._full_width_value())
+            self._set_display_width(self._anim_to)
             return GLib.SOURCE_REMOVE
+        self._set_display_width(width)
         return GLib.SOURCE_CONTINUE
 
     def _stop_animation(self):
@@ -2108,6 +2106,17 @@ class NotesApplication(Adw.Application):
         sidebar_width_row.set_activatable_widget(sidebar_width_spin)
         group_layout.add(sidebar_width_row)
 
+        # Длительность анимации сворачивания/разворота — рядом с шириной
+        # сайдбара: это его поведение (диапазон 100–1000 мс, шаг 50).
+        anim_duration_spin = self._spin("sidebar_animation_duration")
+        anim_duration_row = Adw.ActionRow(
+            title="Длительность анимации сайдбара",
+            subtitle=f"В миллисекундах ({ANIMATION_MIN}–{ANIMATION_MAX})",
+        )
+        anim_duration_row.add_suffix(anim_duration_spin)
+        anim_duration_row.set_activatable_widget(anim_duration_spin)
+        group_layout.add(anim_duration_row)
+
         toolbar_switch = Adw.SwitchRow(
             title="Панель инструментов",
             subtitle="Показывать верхнюю панель с кнопками",
@@ -2206,15 +2215,6 @@ class NotesApplication(Adw.Application):
 
         # --- Дополнительно
         group_advanced = Adw.PreferencesGroup(title="Дополнительно")
-        anim_duration_spin = self._spin("sidebar_animation_duration")
-        anim_duration_row = Adw.ActionRow(
-            title="Длительность анимации сайдбара",
-            subtitle=f"В миллисекундах ({ANIMATION_MIN}–{ANIMATION_MAX})",
-        )
-        anim_duration_row.add_suffix(anim_duration_spin)
-        anim_duration_row.set_activatable_widget(anim_duration_spin)
-        group_advanced.add(anim_duration_row)
-
         detach_switch = Adw.SwitchRow(
             title="Откреплённое окно настроек",
             subtitle="Открывать настройки в отдельном окне",

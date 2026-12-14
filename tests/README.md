@@ -13,11 +13,19 @@ tests/run_all.sh step12     # только тесты с «step12» в имен�
   репозиторий не изменяется;
 - изолирует `HOME`/`XDG_*` в `/tmp`, выставляет `GRAPHITEN_UNIQUE=0` и
   `GSETTINGS_BACKEND=memory`;
-- если установлен `gtk4-broadwayd`, поднимает собственный broadway-дисплей и
-  снимает его после прогона (экран пользователя не затрагивается); без него
-  тесты создают окна невидимыми (`register(None)` + `build_window`, без
-  показа);
+- **обязательно** поднимает собственный `gtk4-broadwayd` (на свободном порту)
+  и экспортирует `GDK_BACKEND=broadway` / `BROADWAY_DISPLAY`; после прогона
+  снимает его. Без `gtk4-broadwayd` раннер отказывается запускаться;
 - после прогона удаляет временные каталоги.
+
+> **Безопасность:** тесты вызывают `present()` на невидимом окне (иначе GTK не
+> даёт раскладку). На реальном дисплее (`WAYLAND_DISPLAY`/`DISPLAY`) такое окно
+> могло бы на мгновение показаться пользователю. Поэтому **каждый тест сам
+> проверяет `GDK_BACKEND=broadway` и без него выходит с отказом** — запускать
+> тесты можно только через `tests/run_all.sh` (или вручную с
+> `GDK_BACKEND=broadway BROADWAY_DISPLAY=:N` против своего
+> `gtk4-broadwayd`). Установка: `sudo apt install libgtk-4-1` (несёт
+> `gtk4-broadwayd`).
 
 Один тест можно запустить и напрямую:
 
@@ -46,4 +54,6 @@ GRAPHITEN_TEST_SRC=/path/to/copy/src python3 tests/step12_windows.py
 | step12_windows.py | 4 окна в светлой и тёмной теме |
 | step13_themes.py | контраст WCAG, переключение тем, рендер |
 | step16_close.py | закрытие окна после диалога ошибки (B1/B2/B10) |
+| step17_blocking.py | лимит Markdown, unbind, font_family, диалоги сохранения, ширина/вид |
+| step18_prefs_anim.py | пункт «Длительность анимации» под «Шириной сайдбара», на лету |
 | smoke_bundle.py | импорт монолита `Graphiten` |
