@@ -35,7 +35,7 @@ Graphiten — минималистичный, но глубоко настраи
 ├── run.sh                        ← запуск из исходников: ./src/main.py
 ├── install.sh                    ← установка в ~/.local (bin + desktop + иконка + lib)
 ├── io.graphiten.notes.desktop       ← ЕДИНСТВЕННЫЙ ярлык меню приложений
-├── README.md / README.en.md      ← описание проекта (RU + EN)
+├── README.md / ENREADME.md       ← описание проекта (RU + EN)
 ├── JOURNAL.md                    ← хронология изменений (строка на шаг)
 ├── tests/                        ← headless-регрессия (run_all.sh, 25 step-файлов + smoke)
 ├── src/                          ← ИСХОДНИКИ

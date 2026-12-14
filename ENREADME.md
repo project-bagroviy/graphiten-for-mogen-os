@@ -1,6 +1,8 @@
 # Graphiten
 
 > **Experimental.** Work in progress; behavior and UI may change.
+> **Version 1.2.3 is the actively developed branch**: new features, fixes and
+> UI polish ship regularly.
 
 A note editor for GNOME: GTK 4 + Libadwaita, Python 3, no network, no accounts.
 Notes are plain `.md`/`.txt` files; everything stays local.
@@ -108,7 +110,7 @@ width, animation duration, toolbar, text column, margins, highlighting).
 
 ```
 Graphiten/                       ← project folder
-├── README.md / README.en.md     ← this file and the Russian original
+├── README.md / ENREADME.md      ← this file and the Russian original
 ├── Graphiten                    ← monolith (bundled src/*.py)
 ├── graphiten_1.2.3_all.deb      ← deb package
 ├── run.sh                       ← run from sources

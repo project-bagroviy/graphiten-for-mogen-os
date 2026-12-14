@@ -1,11 +1,13 @@
 # Graphiten
 
 > **Экспериментально.** Проект в разработке, поведение и интерфейс могут меняться.
+> **Версия 1.2.3 — активно развиваемая ветка**: новые функции, исправления и
+> полировка интерфейса выходят регулярно.
 
 Редактор заметок для GNOME: GTK 4 + Libadwaita, Python 3, без сети и аккаунтов.
 Заметки — обычные `.md`/`.txt` файлы; всё локально.
 
-*English version: [README.en.md](README.en.md).*
+*English version: [ENREADME.md](ENREADME.md).*
 
 ---
 
@@ -108,7 +110,7 @@ sudo apt install ./graphiten_1.2.3_all.deb
 
 ```
 Graphiten/                       ← папка проекта
-├── README.md / README.en.md     ← этот файл и английская версия
+├── README.md / ENREADME.md      ← этот файл и английская версия
 ├── Graphiten                    ← монолит (склейка src/*.py)
 ├── graphiten_1.2.3_all.deb      ← deb-пакет
 ├── run.sh                       ← запуск из исходников
