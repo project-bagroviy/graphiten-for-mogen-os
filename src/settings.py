@@ -75,10 +75,6 @@ def spec_for(field):
     raise KeyError(field)
 
 
-def step_for(field):
-    return spec_for(field).get("step", 1)
-
-
 def choices_for(field):
     """Список (id, подпись) для поля-выбора, либо () для прочих полей."""
     name = spec_for(field).get("choices")

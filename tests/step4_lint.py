@@ -25,6 +25,9 @@ def check(name, cond, detail=""):
     print(("PASS " if cond else "FAIL ") + name + (f" — {detail}" if detail else ""))
 
 
+_cleanups = []
+
+
 def main():
     spec = importlib.util.spec_from_file_location(
         "build_single", os.path.join(PROJECT, "build", "build_single.py"))
@@ -122,6 +125,7 @@ def main():
 
     # 6) Реальный запуск сборки в /tmp-копии проекта с дублем → exit != 0.
     tmp = tempfile.mkdtemp(prefix="coord4_")
+    _cleanups.append(tmp)
     os.makedirs(os.path.join(tmp, "src"))
     os.makedirs(os.path.join(tmp, "build"))
     for f in ("info.py", "settings.py", "themes.py", "installer.py"):
@@ -136,6 +140,9 @@ def main():
           proc.returncode != 0 and "определено дважды" in proc.stdout + proc.stderr,
           f"rc={proc.returncode} out={(proc.stdout + proc.stderr).strip()[:160]!r}")
 
+    import shutil as _shutil
+    for _path in _cleanups:
+        _shutil.rmtree(_path, ignore_errors=True)
     fails = [r for r in RESULTS if not r[1]]
     print(f"\nИТОГО: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS")
     for name, _, detail in fails:

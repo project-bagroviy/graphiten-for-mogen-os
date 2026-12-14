@@ -359,7 +359,6 @@ def unresolved_names(source):
             if args.kwarg:
                 defined.add(args.kwarg.arg)
             if not isinstance(node, ast.Lambda):
-                collect_block = node
                 defined.add(node.name)
                 for child in walk_local(ast.Module(body=node.body, type_ignores=[])):
                     if isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)):

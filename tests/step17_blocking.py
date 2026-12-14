@@ -14,6 +14,7 @@
 import os
 import sys
 import time
+import tempfile as _tf_tempfile
 
 sys.path.insert(0, os.environ.get("GRAPHITEN_TEST_SRC", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")))
 os.environ["GRAPHITEN_UNIQUE"] = "0"
@@ -210,8 +211,8 @@ def main():
 
     # ---------- №1 P2-3/4: load_notes при недоступной папке ----------
     import shutil as _sh
-    bad_dir = "/tmp/c2_badnotes_step17"
-    _sh.rmtree(bad_dir, ignore_errors=True)
+    _bad_parent = _tf_tempfile.mkdtemp(prefix="c2_badnotes_step17_")
+    bad_dir = os.path.join(_bad_parent, "notdir")
     open(bad_dir, "w").write("не каталог")  # файл на месте папки → makedirs/scandir падает
     old_notes_dir = info.notes_dir
     info.notes_dir = lambda: bad_dir
@@ -250,6 +251,7 @@ def main():
     _sh.rmtree(tmpd, ignore_errors=True)
     try:
         os.remove(bad_dir)
+        os.rmdir(_bad_parent)
     except OSError:
         pass
 

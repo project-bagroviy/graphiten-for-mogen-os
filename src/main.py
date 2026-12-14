@@ -219,13 +219,13 @@ class SidebarSplit:
     Свёрнутое состояние = `max_sidebar_width = 0` (редактор на всю ширину;
     `collapsed` не используется — `Adw.NavigationSplitView` при его установке
     пересобирает дерево в NavigationView, а нашей шапке он не нужен).
+    Драйвер кадров: периодический таймер `g_timeout_add(ANIM_FRAME_MS, step)`
+    (основной — работает и в средах без кадрового клока), а
+    `gtk_widget_add_tick_callback()` — ускоритель (синхрон с vblank в обычном
+    окне; повтор кадра безопасен, ширина считается по monotonic-времени).
     В C: структура `GraphitenSidebar` с полями `anim_from`, `anim_to`,
-    `anim_start_us`, `anim_source` (id таймера либо handle tick-колбэка),
-    `want_revealed`, `full_width`, `tick_handle`, `tick_frames` и
-    `gtk_widget_add_tick_callback()` как основной драйвер кадров с
-    fallback-таймером `g_timeout_add(ANIM_FRAME_MS, step)` там, где
-    tick-колбэк не приходит (broadway/headless: у `GdkBroadwayDisplay`
-    кадрового клока нет).
+    `anim_start_us`, `anim_source` (id таймера), `want_revealed`,
+    `full_width`, `tick_handle`, `tick_frames`.
     """
 
     def __init__(self, animation_duration=300, **kwargs):
@@ -262,9 +262,10 @@ class SidebarSplit:
         self._anim_from = 0.0
         self._anim_to = 0.0
         self._anim_t0 = 0
-        # Показанная ширина: стартует с 0, а не с SIDEBAR_WIDTH_DEFAULT —
+        # Показанная ширина стартует с 0, а не с SIDEBAR_WIDTH_DEFAULT:
         # фактической ширины панели до первого _apply_state ещё нет, и
-        # «уже 315» пропустило бы стартовый проход (панель оставалась 280).
+        # «уже полная» пропустила бы стартовый проход (панель оставалась бы
+        # на ширине по умолчанию). После первого _apply_state — факт.
         self._anim_current = 0.0
 
     # --------------------------------------------------------------- состав
@@ -386,11 +387,13 @@ class SidebarSplit:
         self._start_animation(start, target)
 
     def get_reveal(self):
-        """Виден ли сайдбар: True — панель развёрнута (или разворачивается)."""
+        """Виден ли сайдбар: True — панель развёрнута (или разворачивается).
+
+        Намерение (`_want_revealed`) — единственный источник и покоя, и
+        полёта; во время анимации отвечает целью (как и в покое).
+        """
         if self._sidebar_page is None:
             return False
-        if self._animating:
-            return self._want_revealed
         return self._want_revealed
 
     def set_reveal_duration(self, duration):
@@ -447,11 +450,11 @@ class SidebarSplit:
     def _set_final_width(self, width):
         """Финальный кадр: записать целевую ширину без early-return.
 
-        Отдельный вход (а не флаг у `_set_display_width`) — чтобы тесты и
-        внешние обёртки над `_set_display_width` (счётчики кадров по одной
-        позиции) не ломались на лишнем аргументе; в C — тот же
-        `graphiten_sidebar_set_width(sidebar, width)` с флагом
-        `force = TRUE` либо прямое присваивание поля перед allocate.
+        `_set_display_width` пропускает повтор той же ширины (<0.01 px) —
+        для финала это недопустимо: панель должна встать ровно в 0 или в
+        полную ширину (округление Adw оставляло «1 px»). В C — тот же
+        `graphiten_sidebar_set_width(sidebar, width)` с `force = TRUE` либо
+        прямое присваивание поля перед allocate.
         """
         self._anim_current = max(0.0, float(width))
         self.widget.props.max_sidebar_width = self._anim_current
@@ -1507,6 +1510,12 @@ class NotesApplication(Adw.Application):
             pass
 
     def _trust_desktop_file(self, path):
+        """Пометить ярлык .desktop как доверенный (best-effort).
+
+        Набор метаданных gvfs (`metadata::trusted`) есть не во всех
+        окружениях; его отсутствие — не ошибка: GLib.Error (нет такой
+        мета-поддержки / файл не локальный) молча игнорируем.
+        """
         try:
             file = Gio.File.new_for_path(path)
             gio_info = Gio.FileInfo.new()
@@ -1514,7 +1523,7 @@ class NotesApplication(Adw.Application):
             file.set_attributes_from_info(
                 gio_info, Gio.FileQueryInfoFlags.NONE, None
             )
-        except Exception:
+        except GLib.Error:
             pass
 
     def _backup_notes(self):

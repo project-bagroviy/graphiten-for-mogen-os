@@ -20,6 +20,9 @@ cleanup() {
     rm -rf "$WORK"
 }
 trap cleanup EXIT
+# Снимаем broadway и временный каталог и при прерывании (Ctrl+C, TERM).
+trap 'cleanup; exit 130' INT 2>/dev/null || true
+trap 'cleanup; exit 143' TERM 2>/dev/null || true
 
 cp -r "$REPO_DIR/src" "$WORK/src"
 export GRAPHITEN_TEST_SRC="$WORK/src"

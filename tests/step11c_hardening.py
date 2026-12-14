@@ -69,10 +69,9 @@ def main():
         check(f"1  {rel}: bash -n OK", r.returncode == 0, r.stderr.strip()[:80])
 
     # install.sh с PREFIX в /tmp: не трогаем ~/.local пользователя.
-    prefix = "/tmp/c2_home11c/prefix"
-    if os.path.isdir(prefix):
-        import shutil
-        shutil.rmtree(prefix)
+    import tempfile as _tf
+    _base11c = _tf.mkdtemp(prefix="c2_home11c_")
+    prefix = os.path.join(_base11c, "prefix")
     env = dict(os.environ, PREFIX=prefix)
     r = subprocess.run(["bash", os.path.join(REPO, "install.sh")],
                        capture_output=True, text=True, env=env, timeout=60)
@@ -89,7 +88,7 @@ def main():
     check("1  installer.APP_FILES — все 5", len(installer.APP_FILES) == 5)
     avail_src = os.path.join(REPO, "src")
     orig_src = installer._source_dir
-    tmp_src = "/tmp/c2_home11c/partial_src"
+    tmp_src = os.path.join(_base11c, "partial_src")
     os.makedirs(tmp_src, exist_ok=True)
     open(os.path.join(tmp_src, "main.py"), "w").write("x")
     # partial_src: только main.py — available() должен быть False;
