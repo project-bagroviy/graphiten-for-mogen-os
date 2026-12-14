@@ -91,6 +91,8 @@ INFO_DIALOG_TOP_PADDING = 16
 # значения: min-height 24px + padding 6px = 36; ширина задаётся здесь).
 DIALOG_BUTTON_WIDTH = 112
 DIALOG_BUTTON_HEIGHT = 36
+# Кнопка «Копировать имя файла» в «Сведениях»: размер icon-кнопки (px).
+INFO_COPY_BUTTON_SIZE = 34
 # «Сведения»: значения длиннее этого (путь, имя файла) усекаются с
 # многоточием (полный текст — в тултипе и при копировании). Длина подобрана
 # так, чтобы строка-значение гарантированно помещалась в ОДНУ строку при
@@ -504,6 +506,13 @@ headerbar button.dialog-save-button.dialog-animated:hover {{
 .dialog-content {{
     background-color: transparent;
 }}
+/* «Сведения»: кнопка копирования имени/пути — icon-кнопка 34×34 с обычным
+   hover; без дополнительных отступов, чтобы не раздувать строку. */
+button.info-copy-button {{
+    min-width: 34px;
+    min-height: 34px;
+    padding: 0;
+}}
 .dialog-caption {{
     font-weight: 600;
 }}
@@ -612,6 +621,8 @@ def toolbar_css(size):
 
     Единственное место, где задаются размеры шапки: их задаёт CSS-провайдер
     (в C — те же правила строкой через GString, без set_size_request).
+    Правила привязаны к главной шапке (класс app-main-header), поэтому
+    «Размер панели» не меняет шапку сайдбара/настроек/диалогов.
     """
     spec = TOOLBAR_SIZES.get(size)
     if spec is None:
@@ -619,7 +630,10 @@ def toolbar_css(size):
     height = spec["height"]
     button = spec["button"]
     wc_pad = spec["wc_pad"]
-    hb = "toolbarview > .top-bar headerbar"
+    # Только главная шапка (класс app-main-header): размер панели — это
+    # панель инструментов главного окна; шапка сайдбара («Мои заметки»),
+    # настройки и диалоги свой размер не меняют.
+    hb = "toolbarview > .top-bar headerbar.app-main-header"
     btn_pad = f" padding: 2px {spec['btn_pad']}px;"
     return (
         f"{hb} {{ min-height: {height}px; }}\n"
@@ -1042,6 +1056,8 @@ APP_CLASS_DIALOG_ANIMATED = "dialog-animated"
 APP_CLASS_DIALOG_SAVE = "dialog-save-button"
 # Главная шапка окна (под ней — статичная чёрная линия 1 px, только у неё).
 APP_CLASS_MAIN_HEADER = "app-main-header"
+# Кнопка «Копировать имя файла» в «Сведениях» (крупная icon-кнопка).
+APP_CLASS_INFO_COPY = "info-copy-button"
 
 SIDEBAR_TITLE = "Мои заметки"
 
@@ -4275,11 +4291,16 @@ class NotesApplication(Adw.Application):
         if shown != value:
             row.set_tooltip_text(value)
         if copyable:
+            # Кнопка копирования — крупная (34×34, как штатная icon-кнопка
+            # libadwaita) с подсказкой; «голая» 24-пиксельная была мелкой.
             button = Gtk.Button(
                 icon_name="edit-copy-symbolic",
                 tooltip_text="Копировать имя файла",
                 valign=Gtk.Align.CENTER,
-                css_classes=["flat"],
+                css_classes=["flat", APP_CLASS_INFO_COPY],
+            )
+            button.set_size_request(
+                INFO_COPY_BUTTON_SIZE, INFO_COPY_BUTTON_SIZE
             )
             button.connect("clicked", self._copy_to_clipboard, value)
             row.add_suffix(button)

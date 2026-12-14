@@ -481,6 +481,8 @@ def toolbar_css(size):
 
     Единственное место, где задаются размеры шапки: их задаёт CSS-провайдер
     (в C — те же правила строкой через GString, без set_size_request).
+    Правила привязаны к главной шапке (класс app-main-header), поэтому
+    «Размер панели» не меняет шапку сайдбара/настроек/диалогов.
     """
     spec = TOOLBAR_SIZES.get(size)
     if spec is None:
@@ -488,7 +490,10 @@ def toolbar_css(size):
     height = spec["height"]
     button = spec["button"]
     wc_pad = spec["wc_pad"]
-    hb = "toolbarview > .top-bar headerbar"
+    # Только главная шапка (класс app-main-header): размер панели — это
+    # панель инструментов главного окна; шапка сайдбара («Мои заметки»),
+    # настройки и диалоги свой размер не меняют.
+    hb = "toolbarview > .top-bar headerbar.app-main-header"
     btn_pad = f" padding: 2px {spec['btn_pad']}px;"
     return (
         f"{hb} {{ min-height: {height}px; }}\n"
