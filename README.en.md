@@ -1,5 +1,7 @@
 # Graphiten
 
+> **Experimental.** Work in progress; behavior and UI may change.
+
 A note editor for GNOME: GTK 4 + Libadwaita, Python 3, no network, no accounts.
 Notes are plain `.md`/`.txt` files; everything stays local.
 
@@ -11,9 +13,14 @@ Notes are plain `.md`/`.txt` files; everything stays local.
 
 - **Friction-free notes.** `Ctrl+N` and start typing. Files save themselves
   (5 seconds after the last edit, on switching notes, on closing the window).
-- **Your data, locally.** Notes live in `~/.local/share/mogged_notes/` (XDG),
-  settings in `~/.config/mogged_notes/settings.json`. No cloud, no accounts,
+- **Your data, locally.** Notes live in `~/.local/share/graphiten/` (XDG),
+  settings in `~/.config/graphiten/settings.json`. No cloud, no accounts,
   no telemetry.
+  > **Note (app id rename).** As of 1.2.3 the application id is
+  > `io.graphiten.notes`, and data lives in `~/.local/share/graphiten/` and
+  > `~/.config/graphiten/`. Old notes in `~/.local/share/mogged_notes/` and
+  > settings in `~/.config/mogged_notes/` are **not deleted or migrated
+  > automatically** — move them by hand if you need them.
 - **Make it yours.** 10 themes (System, Graphite, Midnight, Chocolate, Light,
   Ocean, Forest, Sunset, Lavender, Nord), font family and size, sidebar width
   and side, top bar thickness, text column width, current-line highlight.
@@ -63,7 +70,7 @@ The same is available from inside the app: "Settings → Application → Install
 - `graphiten` opens the app; `graphiten file.md` opens the file in the viewer
   (`%U` from the desktop entry works).
 - The installed copy lives in `~/.local/lib/graphiten/`; the menu entry is
-  `~/.local/share/applications/io.mogged.notes.desktop`.
+  `~/.local/share/applications/io.graphiten.notes.desktop`.
 
 ### Keyboard shortcuts
 
@@ -91,11 +98,11 @@ width, animation duration, toolbar, text column, margins, highlighting).
 
 | Path | What |
 |---|---|
-| `~/.local/share/mogged_notes/` | Notes (`.md`, `.txt`) |
-| `~/.config/mogged_notes/settings.json` | Settings |
+| `~/.local/share/graphiten/` | Notes (`.md`, `.txt`) |
+| `~/.config/graphiten/settings.json` | Settings |
 | `~/.cache/graphiten_notes/` | Backup of notes (made on every start) |
 | `~/.local/bin/graphiten` | Launch command |
-| `~/.local/share/applications/io.mogged.notes.desktop` | Menu entry |
+| `~/.local/share/applications/io.graphiten.notes.desktop` | Menu entry |
 
 ## Project layout
 

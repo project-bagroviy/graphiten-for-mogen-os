@@ -12,7 +12,7 @@ BIN_PATH = os.path.join(PREFIX, "bin", "graphiten")
 DATA_DIR = os.path.join(PREFIX, "lib", "graphiten")
 APPS_DIR = os.path.join(PREFIX, "share", "applications")
 DESKTOP_PATH = os.path.join(APPS_DIR, info.APP_DESKTOP_NAME)
-SYSTEM_DATA_DIR = "/usr/share/mogged-notes"
+SYSTEM_DATA_DIR = "/usr/share/graphiten"
 
 APP_FILES = ("info.py", "settings.py", "themes.py", "installer.py", "main.py")
 

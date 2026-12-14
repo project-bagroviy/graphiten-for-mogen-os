@@ -2,7 +2,7 @@
 set -e
 
 # Удаляем ярлык с рабочего стола реального пользователя (если известен).
-# Файл меню /usr/share/applications/io.mogged.notes.desktop удаляется самим
+# Файл меню /usr/share/applications/io.graphiten.notes.desktop удаляется самим
 # dpkg автоматически; здесь дополнительно обновляем базу ярлыков.
 remove_desktop_shortcut() {
     real_user="${SUDO_USER:-}"
@@ -13,7 +13,7 @@ remove_desktop_shortcut() {
         real_home="$(getent passwd "$real_user" 2>/dev/null | cut -d: -f6)"
         [ -n "$real_home" ] || return 0
         for d in "$real_home/Desktop" "$real_home/Рабочий стол"; do
-            [ -e "$d/io.mogged.notes.desktop" ] && rm -f "$d/io.mogged.notes.desktop" 2>/dev/null || true
+            [ -e "$d/io.graphiten.notes.desktop" ] && rm -f "$d/io.graphiten.notes.desktop" 2>/dev/null || true
         done
     fi
 }

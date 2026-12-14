@@ -37,10 +37,10 @@ create_desktop_shortcut() {
     done
     [ -n "$desktop_dir" ] || return 0
 
-    dest="$desktop_dir/io.mogged.notes.desktop"
+    dest="$desktop_dir/io.graphiten.notes.desktop"
     [ -e "$dest" ] && return 0
 
-    cp /usr/share/applications/io.mogged.notes.desktop "$dest" 2>/dev/null || return 0
+    cp /usr/share/applications/io.graphiten.notes.desktop "$dest" 2>/dev/null || return 0
     chmod 755 "$dest" 2>/dev/null || true
     chown "$real_user":"$real_user" "$dest" 2>/dev/null || true
 }

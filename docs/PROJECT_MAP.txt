@@ -11,7 +11,7 @@ Graphiten — минималистичный настраиваемый реда
 
 Зачем нужен:
   - Быстрые заметки без трения: Ctrl+N и можно писать, сохранение само.
-  - Локальные данные: обычные .md файлы в ~/.local/share/mogged_notes/,
+  - Локальные данные: обычные .md файлы в ~/.local/share/graphiten/,
     без облака и аккаунтов, их можно открыть любым редактором.
   - Настройка вида: 10 тем, системные шрифты и размер, ширина и сторона
     сайдбара, толщина верхней панели, подсветка текущей строки.
@@ -28,7 +28,7 @@ Graphiten — минималистичный настраиваемый реда
   graphiten_1.2.3_all.deb       пакет для установки в систему
   run.sh                        запуск из исходников
   install.sh                    установка в ~/.local (bin + ярлык + иконка + код)
-  io.mogged.notes.desktop       ЕДИНСТВЕННЫЙ ярлык меню приложений
+  io.graphiten.notes.desktop       ЕДИНСТВЕННЫЙ ярлык меню приложений
   README.md / README.en.md      описание проекта (RU + EN)
   JOURNAL.md                    хронология изменений (строка на шаг)
   tests/                        headless-регрессия (run_all.sh, 25 step-файлов + smoke)
@@ -46,8 +46,8 @@ Graphiten — минималистичный настраиваемый реда
       postinst                  после установки: кэши, ярлык на рабочем столе
       prerm                     перед удалением: убрать ярлык
       graphiten                 обёртка /usr/bin/graphiten
-      io.mogged.notes.desktop   ярлык для пакета
-      io.mogged.notes.svg       иконка
+      io.graphiten.notes.desktop   ярлык для пакета
+      io.graphiten.notes.svg       иконка
   docs/
     PROJECT_MAP.txt             этот файл
     PROJECT_MAP.md              то же в Markdown
@@ -65,12 +65,12 @@ Graphiten — минималистичный настраиваемый реда
 
 3. ГДЕ ХРАНЯТСЯ ДАННЫЕ ПОЛЬЗОВАТЕЛЯ (вне папки проекта)
 -------------------------------------------------------
-~/.local/share/mogged_notes/            заметки (.md, .txt)
-~/.config/mogged_notes/settings.json    настройки
+~/.local/share/graphiten/            заметки (.md, .txt)
+~/.config/graphiten/settings.json    настройки
 ~/.cache/graphiten_notes/               резервная копия заметок при каждом запуске
 ~/.local/bin/graphiten                  команда запуска (после install.sh)
-~/.local/share/applications/io.mogged.notes.desktop   ярлык локальной установки
-/usr/share/mogged-notes/                код системной установки (deb)
+~/.local/share/applications/io.graphiten.notes.desktop   ярлык локальной установки
+/usr/share/graphiten/                код системной установки (deb)
 
 
 4. ЧТО ЗА ФАЙЛЫ И ФУНКЦИИ

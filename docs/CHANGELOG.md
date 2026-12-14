@@ -2,6 +2,27 @@
 
 ## 1.2.3
 
+**Пометка «Экспериментально» и переименование идентификатора (без личного ника)**
+- README.md / README.en.md: вверху заметный блок «**Экспериментально.**
+  Проект в разработке, поведение и интерфейс могут меняться.» / «**Experimental.**
+  Work in progress; behavior and UI may change.».
+- Идентификатор приложения `io.mogged.notes` → `io.graphiten.notes` (нейтрально):
+  `APP_ID`, `io.graphiten.notes.desktop` (корень и `build/deb_build/`,
+  `Icon=`, `StartupWMClass=`), иконка `io.graphiten.notes.svg`, GType-имена
+  `GraphitenNote`/`GraphitenSettings`.
+- Папки данных: `DATA_DIRNAME` `mogged_notes` → `graphiten` — заметки теперь
+  в `~/.local/share/graphiten/`, настройки в `~/.config/graphiten/`,
+  резервные копии в `~/.cache/graphiten_notes/`; системная установка —
+  `/usr/share/graphiten/` (`SYSTEM_DATA_DIR`, `build_deb_build/*`,
+  `postinst`/`prerm`, `install.sh`, `build_deb_build/control`).
+- `build/deb_build/control`: `Maintainer: Graphiten <graphiten@localhost>`,
+  описание — новые пути.
+- **Старые данные не тронуты:** `~/.local/share/mogged_notes/` и
+  `~/.config/mogged_notes/` остаются на месте, но 1.2.3 их не читает —
+  переносите вручную (предупреждение в README и JOURNAL).
+- Тесты: `tests/step11c_hardening.py` — `io.graphiten.notes.desktop`;
+  полный `run_all` 28/28.
+
 **Выход из полноэкранного режима при скрытой панели + скругление диалогов**
 - Полный экран при скрытой верхней панели (`show_toolbar=False`) больше не
   «запирает»: добавлены (а) Esc на главном окне — в полноэкранном режиме
@@ -577,7 +598,7 @@
 - deb-пакет содержит `installer.py` и `info.py`: переключатель «Установить
   в GNOME» больше не мёртв. `Installed-Size` считается на этапе сборки.
 - Версия — в одном месте (`src/info.py`), имя пакета — из неё.
-- Один `.desktop` на обе установки (`Icon=io.mogged.notes`), `install.sh`
+- Один `.desktop` на обе установки (`Icon=io.graphiten.notes`), `install.sh`
   ставит и иконку. Временный ярлык `build/deb_build/graphiten_1.2.0_all.deb`
   удалён (артефакт не должен лежать среди исходников).
 - Права файлов выровнены: скрипты `755`, исходники и метаданные `644`.

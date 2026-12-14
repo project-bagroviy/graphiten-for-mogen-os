@@ -9,4 +9,4 @@ fi
 # Помечаем, что запуск идёт из установленной копии — при первом запуске
 # приложение предложит создать ярлык на рабочем столе.
 export GRAPHITEN_INSTALLED=1
-exec python3 /usr/share/mogged-notes/main.py "$@"
+exec python3 /usr/share/graphiten/main.py "$@"

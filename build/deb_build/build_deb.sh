@@ -28,16 +28,16 @@ mkdir -p "$DEBIAN_DIR" \
          "$ROOT/usr/bin" \
          "$ROOT/usr/share/applications" \
          "$ROOT/usr/share/icons/hicolor/scalable/apps" \
-         "$ROOT/usr/share/mogged-notes"
+         "$ROOT/usr/share/graphiten"
 
 echo "==> Копирование кода приложения"
 for name in info.py settings.py themes.py installer.py main.py; do
-    install -m 644 "$APP_SRC_DIR/$name" "$ROOT/usr/share/mogged-notes/$name"
+    install -m 644 "$APP_SRC_DIR/$name" "$ROOT/usr/share/graphiten/$name"
 done
 
 echo "==> Копирование ярлыка, иконки и обёртки"
-install -m 644 "$SCRIPT_DIR/io.mogged.notes.desktop" "$ROOT/usr/share/applications/io.mogged.notes.desktop"
-install -m 644 "$SCRIPT_DIR/io.mogged.notes.svg"     "$ROOT/usr/share/icons/hicolor/scalable/apps/io.mogged.notes.svg"
+install -m 644 "$SCRIPT_DIR/io.graphiten.notes.desktop" "$ROOT/usr/share/applications/io.graphiten.notes.desktop"
+install -m 644 "$SCRIPT_DIR/io.graphiten.notes.svg"     "$ROOT/usr/share/icons/hicolor/scalable/apps/io.graphiten.notes.svg"
 install -m 755 "$SCRIPT_DIR/graphiten"               "$ROOT/usr/bin/graphiten"
 
 echo "==> Метаданные и скрипты пакета"

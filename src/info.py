@@ -4,14 +4,14 @@ import os
 
 from gi.repository import GLib
 
-APP_ID = "io.mogged.notes"
+APP_ID = "io.graphiten.notes"
 APP_NAME = "Graphiten"
 APP_VERSION = "1.2.3"
 APP_DESKTOP_NAME = APP_ID + ".desktop"
 
 SYSTEM_APPS_DIR = "/usr/share/applications"
 
-DATA_DIRNAME = "mogged_notes"
+DATA_DIRNAME = "graphiten"
 BACKUP_DIRNAME = "graphiten_notes"
 
 MAX_TITLE = 37

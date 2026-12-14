@@ -3,7 +3,7 @@
 #
 # То же, что делает приложение из окна настроек («Установить в GNOME»);
 # здесь — для установки без запуска. Файлы ярлыка и иконки берутся из
-# папки проекта: ярлык — единственный (io.mogged.notes.desktop в корне).
+# папки проекта: ярлык — единственный (io.graphiten.notes.desktop в корне).
 set -eu
 
 APP_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -34,9 +34,9 @@ done
 printf '#!/usr/bin/env bash\nexec python3 %q "$@"\n' "$LIB_DIR/main.py" > "$BIN_DIR/graphiten"
 chmod 755 "$BIN_DIR/graphiten"
 
-install -m 644 "$APP_DIR/io.mogged.notes.desktop" "$APPS_DIR/io.mogged.notes.desktop"
-install -m 644 "$APP_DIR/build/deb_build/io.mogged.notes.svg" \
-    "$ICONS_DIR/io.mogged.notes.svg"
+install -m 644 "$APP_DIR/io.graphiten.notes.desktop" "$APPS_DIR/io.graphiten.notes.desktop"
+install -m 644 "$APP_DIR/build/deb_build/io.graphiten.notes.svg" \
+    "$ICONS_DIR/io.graphiten.notes.svg"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
@@ -47,6 +47,6 @@ fi
 
 echo "Graphiten установлен:"
 echo "  Команда:   $BIN_DIR/graphiten"
-echo "  Меню:      $APPS_DIR/io.mogged.notes.desktop"
-echo "  Заметки:   ~/.local/share/mogged_notes/"
-echo "  Настройки: ~/.config/mogged_notes/settings.json"
+echo "  Меню:      $APPS_DIR/io.graphiten.notes.desktop"
+echo "  Заметки:   ~/.local/share/graphiten/"
+echo "  Настройки: ~/.config/graphiten/settings.json"

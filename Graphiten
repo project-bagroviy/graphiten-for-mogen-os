@@ -32,14 +32,14 @@ from gi.repository import (
 #!/usr/bin/env python3
 
 
-APP_ID = "io.mogged.notes"
+APP_ID = "io.graphiten.notes"
 APP_NAME = "Graphiten"
 APP_VERSION = "1.2.3"
 APP_DESKTOP_NAME = APP_ID + ".desktop"
 
 SYSTEM_APPS_DIR = "/usr/share/applications"
 
-DATA_DIRNAME = "mogged_notes"
+DATA_DIRNAME = "graphiten"
 BACKUP_DIRNAME = "graphiten_notes"
 
 MAX_TITLE = 37
@@ -631,7 +631,7 @@ BIN_PATH = os.path.join(PREFIX, "bin", "graphiten")
 DATA_DIR = os.path.join(PREFIX, "lib", "graphiten")
 APPS_DIR = os.path.join(PREFIX, "share", "applications")
 DESKTOP_PATH = os.path.join(APPS_DIR, APP_DESKTOP_NAME)
-SYSTEM_DATA_DIR = "/usr/share/mogged-notes"
+SYSTEM_DATA_DIR = "/usr/share/graphiten"
 
 APP_FILES = ("py", "settings.py", "themes.py", "py", "main.py")
 
@@ -845,7 +845,7 @@ def coerce(field, value):
 
 
 class Settings(GObject.Object):
-    __gtype_name__ = "MoggedSettings"
+    __gtype_name__ = "GraphitenSettings"
 
     theme = GObject.Property(type=str, default=DEFAULTS["theme"])
     font_family = GObject.Property(type=str, default=DEFAULTS["font_family"])
@@ -1004,7 +1004,7 @@ def derive_snippet(text: str) -> str:
 
 
 class Note(GObject.Object):
-    __gtype_name__ = "MoggedNote"
+    __gtype_name__ = "GraphitenNote"
 
     filename = GObject.Property(type=str, default="")
     title = GObject.Property(type=str, default="Без названия")

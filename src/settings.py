@@ -130,7 +130,7 @@ def coerce(field, value):
 
 
 class Settings(GObject.Object):
-    __gtype_name__ = "MoggedSettings"
+    __gtype_name__ = "GraphitenSettings"
 
     theme = GObject.Property(type=str, default=DEFAULTS["theme"])
     font_family = GObject.Property(type=str, default=DEFAULTS["font_family"])

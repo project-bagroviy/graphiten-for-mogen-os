@@ -121,7 +121,7 @@ def derive_snippet(text: str) -> str:
 
 
 class Note(GObject.Object):
-    __gtype_name__ = "MoggedNote"
+    __gtype_name__ = "GraphitenNote"
 
     filename = GObject.Property(type=str, default="")
     title = GObject.Property(type=str, default="Без названия")

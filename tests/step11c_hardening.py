@@ -216,7 +216,7 @@ def main():
     check("6a ошибка копирования: маркера нет (предложим снова)",
           not os.path.exists(marker) and any("Не удалось создать ярлык" in t for t in toasts),
           str(toasts[-1] if toasts else None))
-    src_desktop = os.path.join(REPO, "io.mogged.notes.desktop")
+    src_desktop = os.path.join(REPO, "io.graphiten.notes.desktop")
     target_desktop = marker + ".target"
     app._on_desktop_shortcut_response(None, "create", src_desktop, target_desktop, marker)
     check("6b create+успех: маркер поставлен, файл ярлыка создан",

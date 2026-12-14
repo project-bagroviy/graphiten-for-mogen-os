@@ -1,5 +1,7 @@
 # Graphiten
 
+> **Экспериментально.** Проект в разработке, поведение и интерфейс могут меняться.
+
 Редактор заметок для GNOME: GTK 4 + Libadwaita, Python 3, без сети и аккаунтов.
 Заметки — обычные `.md`/`.txt` файлы; всё локально.
 
@@ -11,9 +13,14 @@
 
 - **Быстрые заметки.** `Ctrl+N` — и пишите. Файл сохраняется сам (через 5 секунд
   после последней правки, при переключении заметки, при закрытии окна).
-- **Локальные данные.** Заметки лежат в `~/.local/share/mogged_notes/` (XDG),
-  настройки — в `~/.config/mogged_notes/settings.json`. Ни облака, ни аккаунтов,
+- **Локальные данные.** Заметки лежат в `~/.local/share/graphiten/` (XDG),
+  настройки — в `~/.config/graphiten/settings.json`. Ни облака, ни аккаунтов,
   ни телеметрии.
+  > **Внимание (переименование id).** Начиная с 1.2.3 идентификатор приложения —
+  > `io.graphiten.notes`, папки данных — `~/.local/share/graphiten/` и
+  > `~/.config/graphiten/`. Старые заметки из `~/.local/share/mogged_notes/`
+  > и настройки из `~/.config/mogged_notes/` **не удаляются и не переносятся
+  > автоматически** — перенесите их вручную, если они нужны.
 - **Свой вид.** 10 тем (системная, графит, полночь, шоколад, светлая, океан, лес,
   закат, лаванда, норд), выбор шрифта и размера, ширина и сторона сайдбара,
   толщина панели, ширина колонки текста, подсветка текущей строки.
@@ -63,7 +70,7 @@ sudo apt install ./graphiten_1.2.3_all.deb
 - `graphiten` — открыть приложение; `graphiten файл.md` — открыть файл
   в просмотрщике (работает `%U` из ярлыка).
 - Установленная версия живёт в `~/.local/lib/graphiten/`, ярлык —
-  `~/.local/share/applications/io.mogged.notes.desktop`.
+  `~/.local/share/applications/io.graphiten.notes.desktop`.
 
 ### Горячие клавиши
 
@@ -91,11 +98,11 @@ sudo apt install ./graphiten_1.2.3_all.deb
 
 | Путь | Что |
 |---|---|
-| `~/.local/share/mogged_notes/` | Заметки (`.md`, `.txt`) |
-| `~/.config/mogged_notes/settings.json` | Настройки |
+| `~/.local/share/graphiten/` | Заметки (`.md`, `.txt`) |
+| `~/.config/graphiten/settings.json` | Настройки |
 | `~/.cache/graphiten_notes/` | Резервная копия заметок (при каждом запуске) |
 | `~/.local/bin/graphiten` | Команда запуска |
-| `~/.local/share/applications/io.mogged.notes.desktop` | Ярлык меню |
+| `~/.local/share/applications/io.graphiten.notes.desktop` | Ярлык меню |
 
 ## Структура проекта
 
