@@ -260,12 +260,12 @@ def main():
     dt = (time.monotonic() - t0) * 1000
     check("7h markdown `a`×3000 (9 КБ): быстро (< 1500 мс, лимит тегов)",
           dt < 1500, f"{dt:.0f} мс")
-    big = "`a`" * 10000
+    big = "`a`" * 16000
     t0 = time.monotonic()
     app._apply_markdown_tags(app.buffer, big)
     dt = (time.monotonic() - t0) * 1000
-    check("7i markdown `a`×10000 (30 КБ): быстро (< 2000 мс, не 25 с)",
-          dt < 2000, f"{dt:.0f} мс")
+    check("7i markdown `a`×16000 (48 КБ): быстро (< 1000 мс, было ~53 с без лимита)",
+          dt < 1000, f"{dt:.0f} мс")
 
     # ---------- НОВЫЙ-2: settings с 1e999/Infinity не роняет старт ----------
     import json as _json
