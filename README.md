@@ -136,7 +136,7 @@ cp graphiten_1.2.3_all.deb ../../           # deb в корень проекта
 ## Тесты
 
 ```bash
-tests/run_all.sh          # все тесты (~2–4 минуты): 24 step-файла + smoke-импорт
+tests/run_all.sh          # все тесты (~2–4 минуты): 25 step-файлов + smoke-импорт
 tests/run_all.sh step16   # только тесты с «step16» в имени
 ```
 

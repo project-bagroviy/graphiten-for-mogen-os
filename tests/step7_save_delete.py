@@ -193,12 +193,25 @@ def main():
     orig_close = win.close
     win.close = lambda: closed.append("close")
     app._on_save_error_response(app._save_error_dialog, "discard", win, False)
-    # шаг 16: закрытие откладывается до idle (вне стека обработчика диалога)
-    check("discard: force_close=True и close() ещё не вызван синхронно",
-          app._force_close is True and closed == [], f"force={app._force_close} closed={closed}")
+    # шаг 16/Б3: закрытие откладывается до idle (вне стека обработчика
+    # диалога), и флаг «закрыть без сохранения» ставится НЕПОСРЕДСТВЕННО
+    # перед close() в idle — синхронно он ещё не выставлен (гонка второго
+    # ответа не оставит его «залипшим»).
+    check("discard: close() ещё не вызван синхронно, _force_close ещё False",
+          app._force_close is False and closed == [], f"force={app._force_close} closed={closed}")
+    # Б3: второй (запоздалый) ответ от того же диалога до idle игнорируется
+    dlg_old = app._save_error_dialog
+    app._on_save_error_response(dlg_old, "cancel", win, False) if dlg_old is not None else None
+    app._on_save_error_response(dialog, "close", win, False)
+    check("Б3 гонка ответов: после discard второй cancel/close не меняет состояние",
+          app._force_close is False and closed == [], f"force={app._force_close} closed={closed}")
     run_loop(80)
     check("discard: window.close() вызван в idle", closed == ["close"], str(closed))
     check("discard: _save_error_dialog сброшен", app._save_error_dialog is None)
+    # После фактического закрытия (через on_close_request) флаг одноразово
+    # сброшен; здесь close() подменён — сбрасываем руками, как это делает
+    # on_close_request.
+    app._force_close = False
     # принудительное закрытие проходит без диалога; флаг сбрасывается
     # только по факту закрытия (destroy), а не в on_close_request
     app._force_close = True

@@ -790,6 +790,9 @@ class NotesApplication(Adw.Application):
         # Отложенное (idle) открытие первой заметки после items-changed.
         self._open_idle_source = 0
         self._width_resync_source = 0
+        # Идёт перезагрузка списка заметок (load_notes): on_store_changed
+        # не должен реагировать на промежуточные remove_all/append.
+        self._loading_notes = False
         # Идентификаторы GLib-источников (в C — поля guint + g_source_remove):
         # автосохранение и отложенная резервная копия заметок.
         self._autosave_source = 0
@@ -884,6 +887,14 @@ class NotesApplication(Adw.Application):
         stamp = time.strftime("%Y%m%d-%H%M%S")
         note = Note(self._unique_note_filename(f"zametka-{stamp}.md"), "")
         self.notes.insert(0, note)
+        # Файл создаётся сразу (пустой), а не только при первом вводе: иначе
+        # до первого символа заметки нет на диске (и «Сохранить как»/печать
+        # могут дать второй файл). Ошибка записи — сообщаем, заметка остаётся
+        # в списке с modified=True (повторное сохранение попробует ещё раз).
+        ok, error = self.save_note(note)
+        if not ok:
+            note.modified = True
+            self.toast(f"Не удалось создать файл заметки: {error or 'ошибка записи'}")
         self._open_note(0)
         self.text_view.grab_focus()
 
@@ -891,6 +902,13 @@ class NotesApplication(Adw.Application):
         note = self.current
         if note is None:
             self.toast("Нет открытой заметки")
+            return
+        # Как и в on_export_pdf: сначала записываем текущую заметку, чтобы
+        # «Сохранить как» не ушёл на диск со старым текстом; при ошибке —
+        # диалог и файл не выбираем.
+        ok, error = self.save_current()
+        if not ok:
+            self._show_save_error(error)
             return
         # Ctrl+S — сохранить файл: открываем диалог выбора места,
         # по умолчанию — папка документов с заголовком заметки.
@@ -911,11 +929,20 @@ class NotesApplication(Adw.Application):
                 return
             if target is None:
                 return
-            if not self._write_file(target.get_path(), note.text):
-                self.toast(f"Не удалось сохранить: {target.get_path()}")
+            path = target.get_path()
+            if path is None:
+                # Нелокальный файл (например, gvfs/URI без локального пути):
+                # писать по пути некуда — сообщаем, а не падаем.
+                self.toast("Не удалось сохранить: нельзя определить путь файла")
+                return
+            # _write_file возвращает КОРТЕЖ (ok, error): проверяем ok, а не
+            # истинность кортежа (кортеж (False, "...") истинен).
+            ok, error = self._write_file(path, note.text)
+            if not ok:
+                self.toast(f"Не удалось сохранить: {error or 'ошибка записи'}")
                 return
             self.update_status()
-            self.toast(f"Сохранено: {os.path.basename(target.get_path())}")
+            self.toast(f"Сохранено: {os.path.basename(path)}")
 
         dialog.save(self.window, None, on_saved)
 
@@ -931,23 +958,31 @@ class NotesApplication(Adw.Application):
         несохранённые правки не теряются.
         """
         was_current = note is self.current
-        # Сначала сохраняем текущую заметку (если удаляем не её), иначе
-        # несохранённые правки терялись бы вместе со сменой current.
-        if not was_current:
-            ok, error = self.save_current()
-            if not ok:
-                self._show_save_error(error)
-                return
+        # Сначала сохраняем текущую заметку (даже если удаляем её саму):
+        # если удаление не удастся (нет прав, каталог вместо файла и т.п.),
+        # правки останутся на диске; при ошибке записи удаление не делаем.
+        ok, error = self.save_current()
+        if not ok:
+            self._show_save_error(error)
+            return
         position = self.find_note(note)
         path = os.path.join(info.notes_dir(), note.filename)
-        try:
-            os.remove(path)
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            print(f"Не удалось удалить {path}: {exc}", file=sys.stderr)
-            self.toast(f"Не удалось удалить заметку: {exc.strerror or exc}")
-            return
+        # Если в модели есть другая запись с тем же именем файла (дубль
+        # после ручного вмешательства/повторной загрузки) — файл НЕ удаляем,
+        # иначе удалили бы файл «другой» заметки; убираем только запись.
+        duplicate = any(
+            other is not note and other.filename == note.filename
+            for other in self.notes
+        )
+        if not duplicate:
+            try:
+                os.remove(path)
+            except FileNotFoundError:
+                pass
+            except OSError as exc:
+                print(f"Не удалось удалить {path}: {exc}", file=sys.stderr)
+                self.toast(f"Не удалось удалить заметку: {exc.strerror or exc}")
+                return
         # Смена модели выделения при remove не должна перезаписывать буфер
         # текущей заметки (переоткрытие сбросило бы курсор).
         self._syncing_selection = True
@@ -1303,8 +1338,14 @@ class NotesApplication(Adw.Application):
             return
         self._finish_quit()
 
-    def _finish_quit(self):
+    def _finish_quit(self, discard=False):
         """Закрыть все окна и выйти (сохранение уже сделано/отказано).
+
+        `discard=True` — закрытие без записи (пользователь отказался от
+        правок в диалоге ошибки): ставим одноразовый `_force_close` прямо
+        перед закрытием окон. Иначе (сохранение прошло) — выходить с
+        `_force_close=False` (повторное сохранение не делается, т.к.
+        `_shutting_down` уже True и save_current нечего писать).
 
         Настройки записываются ДО постановки `_force_close`: если запись
         не удалась, флаг не должен остаться выставленным (иначе следующее
@@ -1316,7 +1357,10 @@ class NotesApplication(Adw.Application):
         # перехватывают закрытие окна — закрываем их до окон, иначе Ctrl+Q с
         # открытым диалогом не выходит с первого нажатия.
         self._close_modal_dialogs()
-        self._force_close = True
+        # Без «discard» флаг не нужен: _shutting_down=True не даёт
+        # request_quit сохранять, а on_close_request при _force_close=False
+        # попробует save_current (данные уже сохранены — no-op).
+        self._force_close = bool(discard)
         for window in list(self.get_windows()):
             window.close()
         # Если окон не было (например, осталось только невидимое), закрываемся.
@@ -1620,6 +1664,12 @@ class NotesApplication(Adw.Application):
         self._save_error_dialog = dialog
 
     def _on_save_error_response(self, dialog, response, window, quitting):
+        # Повторный/запоздалый ответ от уже обработанного диалога (гонка
+        # response+close-response) игнорируем: иначе он мог бы изменить
+        # состояние после решения пользователя (например, «Отмена» после
+        # «Закрыть без сохранения» — окно живо, а флаг остался бы).
+        if dialog is not self._save_error_dialog:
+            return
         self._save_error_dialog = None
         if response == "retry":
             ok, error = self.save_current()
@@ -1648,21 +1698,29 @@ class NotesApplication(Adw.Application):
                 # Запись прошла: закрываемся без повторного save_current().
                 self._finish_quit()
             else:
-                self._force_close = True
-                self._finish_quit()
+                # Флаг «закрыть без сохранения» ставится прямо перед
+                # закрытием окон внутри _finish_quit; до этого момента он не
+                # выставлен — второй ответ диалога не оставит его «залипшим».
+                self._finish_quit(discard=True)
             return
-        if discard:
-            # Пользователь отказался от правок: закрываем без записи.
-            self._force_close = True
         target = window if window is not None else self.window
         if target is not None:
             # Реентрантный close() из обработчика ответа диалога GTK может
             # проигнорировать (окно остаётся открытым) — закрываем в idle.
-            GLib.idle_add(self._close_window_idle, target)
+            # Флаг discard ставится в idle НЕПОСРЕДСТВЕННО перед close():
+            # если закрытие не состоится (или придёт второй ответ), флаг не
+            # останется выставленным и следующее закрытие сохранит правки.
+            GLib.idle_add(self._close_window_idle, target, discard)
 
-    def _close_window_idle(self, window):
-        """Закрыть окно в idle: вне стека обработчика ответа диалога."""
+    def _close_window_idle(self, window, discard=False):
+        """Закрыть окно в idle: вне стека обработчика ответа диалога.
+
+        `discard=True` — пользователь выбрал «Закрыть без сохранения»:
+        одноразовый флаг `_force_close` ставится здесь, прямо перед close();
+        `on_close_request` сбрасывает его при использовании.
+        """
         if window is not None:
+            self._force_close = bool(discard)
             window.close()
         return GLib.SOURCE_REMOVE
 
@@ -2956,7 +3014,7 @@ class NotesApplication(Adw.Application):
     def on_store_changed(self, store, position, removed, added):
         # Сигнал store живёт дольше окна (store принадлежит приложению):
         # без окна обновлять нечего.
-        if self.sidebar_stack is None:
+        if self.sidebar_stack is None or self._loading_notes:
             return
         name = "list" if store.get_n_items() > 0 else "empty"
         self.sidebar_stack.set_visible_child_name(name)
@@ -3631,10 +3689,20 @@ class NotesApplication(Adw.Application):
             error = f"{exc.strerror or exc}"
             print(f"Не удалось прочитать папку заметок: {exc}", file=sys.stderr)
         self._load_error = error
+        bad_names = []
         found = []
         for entry in entries:
             fname = entry.name
             if fname.startswith(".") or not fname.lower().endswith((".md", ".txt")):
+                continue
+            # Имя файла с байтами, не представимыми в UTF-8, Python отдаёт
+            # через surrogateescape; Note.filename — UTF-8 (gchararray), и
+            # такой объект роняет приложение. Пропускаем (отмечаем в debug),
+            # остальные заметки грузятся.
+            try:
+                fname.encode("utf-8")
+            except UnicodeEncodeError:
+                bad_names.append(fname)
                 continue
             try:
                 # Симлинки и каталоги (в т.ч. каталог с именем *.md) — мимо.
@@ -3655,15 +3723,28 @@ class NotesApplication(Adw.Application):
         # Свежие сверху; при равном mtime — по имени (детерминизм).
         found.sort(key=lambda item: (-item[0], item[1]))
         warnings = []
-        for _modified, fname, text, damaged in found:
-            if damaged:
-                warnings.append(fname)
-            self.notes.append(Note(fname, text))
+        # Модель заметок перед заполнением очищаем: повторный load_notes()
+        # не должен плодить дубли (delete_note по filename тогда удалил бы
+        # «чужой» файл). Уведомления store на время перезагрузки не должны
+        # трогать окно/текущую заметку — ставим флаг.
+        self._loading_notes = True
+        try:
+            self.notes.remove_all()
+            for _modified, fname, text, damaged in found:
+                if damaged:
+                    warnings.append(fname)
+                self.notes.append(Note(fname, text))
+        finally:
+            self._loading_notes = False
         # Присваиваем всегда: повторный вызов не должен накапливать чужие
         # предупреждения от прошлого скана.
         self._load_warnings = warnings
         if self._load_warnings:
             self._debug("Повреждённая кодировка: " + ", ".join(self._load_warnings))
+        if bad_names:
+            self._debug(
+                f"Пропущены файлы с нечитаемым именем: {len(bad_names)}"
+            )
 
 
 def main():

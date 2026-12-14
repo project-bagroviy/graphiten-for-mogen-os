@@ -61,4 +61,5 @@ GRAPHITEN_TEST_SRC=/path/to/copy/src python3 tests/step12_windows.py
 | step21_anim_perf.py | производительность и устойчивость анимации (стресс 20×); пороги таймингов (p50/mean) под нагрузкой могут «плыть» |
 | step22_layout_marks.py | А1: счётчик/скроллбар у правого края; А2: полоса под шапкой (обе темы) |
 | step23_toolbar_mapped.py | «Размер панели» на mapped-окне (поллинг до 2.5 с), только главная шапка |
+| step24_datafixes.py | Б3/Б6: delete_note save_current, Ctrl+N файл, save-as кортеж, гонка _force_close, дубли load_notes, surrogate-имена |
 | smoke_bundle.py | импорт монолита `Graphiten` |
