@@ -2295,8 +2295,18 @@ class NotesApplication(Adw.Application):
             )
 
     def on_detach_settings_changed(self, obj, pspec):
-        # This will be applied next time preferences window is opened
-        pass
+        """Настройка «откреплённое окно» изменилась — применить к открытому
+        окну настроек сразу: transient_for = None (свободное окно) или
+        главное окно (модальное по связи)."""
+        if self.prefs_window is None:
+            return
+        self.prefs_window.set_transient_for(
+            None if self.settings.detach_settings_window else self.window
+        )
+
+    def on_detach_switch_changed(self, row, _pspec):
+        """Переключатель в окне настроек: записать настройку в settings."""
+        self.set_setting("detach_settings_window", bool(row.get_active()))
 
     def set_setting(self, key, value):
         setattr(self.settings, key, value)
@@ -2882,7 +2892,7 @@ class NotesApplication(Adw.Application):
             subtitle="Открывать настройки в отдельном окне (можно перенести на другой рабочий стол)"
         )
         detach_switch.set_active(self.settings.detach_settings_window)
-        detach_switch.connect("notify::active", self.on_detach_settings_changed)
+        detach_switch.connect("notify::active", self.on_detach_switch_changed)
         group_advanced.add(detach_switch)
 
         page.add(group_advanced)
