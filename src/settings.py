@@ -25,6 +25,7 @@ from gi.repository import GLib, GObject, PangoCairo
 from info import (
     ANIMATION_MAX,
     ANIMATION_MIN,
+    FONT_FAMILY_MAX,
     FONT_MAX,
     FONT_MIN,
     SIDEBAR_MAX,
@@ -112,6 +113,12 @@ def coerce(field, value):
     if text is None:
         return None
     text = text.strip()
+    if field == "font_family":
+        # Имя семейства шрифта: длина и печатные символы. Длинная строка
+        # попадала бы в CSS-правило целиком (font_css) и валила парсер.
+        if (not text or len(text) > FONT_FAMILY_MAX
+                or any(ch in '";{}<>\\' or ord(ch) < 0x20 for ch in text)):
+            return None
     if spec.get("choices"):
         valid = {ident for ident, _ in CHOICES[spec["choices"]]}
         if text not in valid:

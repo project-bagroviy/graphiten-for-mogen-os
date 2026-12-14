@@ -47,6 +47,11 @@ MAX_TITLE = 37
 MAX_SNIPPET = 60
 AUTOSAVE_SECONDS = 5
 PRINT_MARGIN = 40
+# Максимальная длина имени семейства шрифта из настроек.
+FONT_FAMILY_MAX = 128
+# Разметка Markdown в просмотрщике — только для файлов не больше этого
+# размера (иначе регулярные выражения заметно тормозят на больших файлах).
+MARKDOWN_MAX_BYTES = 256 * 1024
 # Имя файла экспорта (PDF/Сохранить как) без расширения.
 EXPORT_NAME_MAX = 80
 
@@ -851,6 +856,12 @@ def coerce(field, value):
     if text is None:
         return None
     text = text.strip()
+    if field == "font_family":
+        # Имя семейства шрифта: длина и печатные символы. Длинная строка
+        # попадала бы в CSS-правило целиком (font_css) и валила парсер.
+        if (not text or len(text) > FONT_FAMILY_MAX
+                or any(ch in '";{}<>\\' or ord(ch) < 0x20 for ch in text)):
+            return None
     if spec.get("choices"):
         valid = {ident for ident, _ in CHOICES[spec["choices"]]}
         if text not in valid:
@@ -1447,7 +1458,14 @@ class NoteRow(Gtk.Box):
     def unbind(self):
         if self.note is not None:
             for handler_id in self._handlers:
-                self.note.disconnect(handler_id)
+                try:
+                    self.note.disconnect(handler_id)
+                except (ValueError, ImportError):
+                    # ValueError — обработчик уже отключён; ImportError —
+                    # teardown интерпретатора (PyGObject отказывает в импорте
+                    # внутри disconnect). В обоих случаях заметка уходит
+                    # вместе с приложением.
+                    pass
         self._handlers = []
         self.note = None
 
@@ -1862,9 +1880,13 @@ class NotesApplication(Adw.Application):
         """Показать главное окно и открыть файлы в просмотрщике.
 
         Файлы приходят как Gio.File (из GIO) или строка-путь; нормализация —
-        в open_file_in_viewer().
+        в open_file_in_viewer(). Если текущую заметку не удалось сохранить —
+        показываем диалог и файлы не открываем (как при закрытии окна).
         """
-        self.save_current()
+        ok, error = self.save_current()
+        if not ok:
+            self._show_save_error(error)
+            return
         if self.window is not None and not self.window.get_visible():
             self.window.present()
         for file in files:
@@ -1889,9 +1911,10 @@ class NotesApplication(Adw.Application):
             return
         ok, error = self.save_current()
         if not ok:
-            self.toast(
-                f"Не удалось сохранить заметку: {error or 'ошибка записи'}"
-            )
+            # Экспорт без сохранения ушёл бы на диск со старым текстом —
+            # тот же диалог, что при закрытии окна.
+            self._show_save_error(error)
+            return
         self.print_pages = []
         self.print_text = None
         operation = Gtk.PrintOperation.new()
@@ -2419,6 +2442,16 @@ class NotesApplication(Adw.Application):
         self.apply_line_tag_color()
         if self.sidebar_paned is not None:
             self.sidebar_paned.invalidate_floor()
+        # CSS-провайдер перезагружен (шрифт/размер шапки/тема): GTK
+        # пересчитает стили на следующем кадре; в средах без кадровых тиков
+        # (headless/broadway) форсируем layout-проход окна, чтобы размер
+        # шапки/шрифт применялись сразу. В обычном окне это безвредно:
+        # размеры те же, что у родителя.
+        if self.window is not None and self.window.get_width() > 0:
+            self.window.queue_resize()
+            self.window.allocate(
+                self.window.get_width(), self.window.get_height(), -1, None
+            )
 
     def on_sidebar_position_changed(self, obj, pspec):
         if self.sidebar_paned is not None:
@@ -3410,27 +3443,40 @@ class NotesApplication(Adw.Application):
 
         Смещения считаются только через `get_iter_at_offset`, без смешивания
         «номер строки» и «смещение в строке» — это основная ловушка здесь.
+        Разметка — подсказка, а не парсер: файлы больше MARKDOWN_MAX_BYTES
+        показываются без разметки, а в паттернах ограничена длина содержимого
+        ({1,N}) — иначе на нераспарсенных `<` регулярка для `кода` становится
+        катастрофически медленной и вешает UI.
         """
         buffer.set_text(text)
+        if len(text) > MARKDOWN_MAX_BYTES:
+            return
+        table = buffer.get_tag_table()
+        def tag(name, **props):
+            existing = table.lookup(name)
+            if existing is not None:
+                return existing
+            return buffer.create_tag(name, **props)
+
         tags = {
-            "bold": buffer.create_tag("md-bold", weight=Pango.Weight.BOLD),
-            "italic": buffer.create_tag("md-italic", style=Pango.Style.ITALIC),
-            "code": buffer.create_tag("md-code", family="Monospace"),
-            "h1": buffer.create_tag("md-h1", scale=1.5, weight=Pango.Weight.BOLD),
-            "h2": buffer.create_tag("md-h2", scale=1.3, weight=Pango.Weight.BOLD),
-            "h3": buffer.create_tag("md-h3", scale=1.1, weight=Pango.Weight.BOLD),
-            "link": buffer.create_tag("md-link", underline=Pango.Underline.SINGLE),
-            "quote": buffer.create_tag("md-quote", style=Pango.Style.ITALIC),
+            "bold": tag("md-bold", weight=Pango.Weight.BOLD),
+            "italic": tag("md-italic", style=Pango.Style.ITALIC),
+            "code": tag("md-code", family="Monospace"),
+            "h1": tag("md-h1", scale=1.5, weight=Pango.Weight.BOLD),
+            "h2": tag("md-h2", scale=1.3, weight=Pango.Weight.BOLD),
+            "h3": tag("md-h3", scale=1.1, weight=Pango.Weight.BOLD),
+            "link": tag("md-link", underline=Pango.Underline.SINGLE),
+            "quote": tag("md-quote", style=Pango.Style.ITALIC),
         }
         patterns = (
             ("h1", r"^# (.+)$", re.MULTILINE),
             ("h2", r"^## (.+)$", re.MULTILINE),
             ("h3", r"^### (.+)$", re.MULTILINE),
             ("quote", r"^> (.+)$", re.MULTILINE),
-            ("code", r"`([^`\n]+)`", 0),
-            ("bold", r"\*\*(.+?)\*\*", 0),
-            ("link", r"\[[^\]]*\]\(([^)]+)\)", 0),
-            ("italic", r"(?<!\*)\*([^*\n]+)\*(?!\*)", 0),
+            ("code", r"`([^`\n]{1,100})`", 0),
+            ("bold", r"\*\*(.{1,200}?)\*\*", 0),
+            ("link", r"\[[^\]]{1,200}\]\(([^)\n]{1,300})\)", 0),
+            ("italic", r"(?<!\*)\*([^*\n]{1,200})\*(?!\*)", 0),
         )
         for tag_name, pattern, flags in patterns:
             tag = tags[tag_name]

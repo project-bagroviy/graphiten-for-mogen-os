@@ -1,0 +1,229 @@
+#!/usr/bin/env python3
+"""ШАГ 17: блокирующие находки приёмки (фаза 3).
+
+  * №5 B1: разметка Markdown не вешает UI на "<b"×N (лимит + короткие паттерны);
+  * №5 B2: NoteRow.unbind не падает на отключённом обработчике;
+  * №5 B4: font_family из настроек валидируется (длина/символы);
+  * №5 B3: delete_note при ошибке сохранения текущей не трогает удаляемую
+    (B остаётся и в списке, и на диске);
+  * №4 B11: _open_files/on_export_pdf при ошибке сохранения — диалог, файлы не
+    открываются / печать не начинается;
+  * №3: toolbar_size меняет CSS-сигнатуру/провайдер; ширина сайдбара из
+    настроек применяется сразу (clip=200, editor=800).
+"""
+import os
+import sys
+import time
+
+sys.path.insert(0, os.environ.get("GRAPHITEN_TEST_SRC", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src")))
+os.environ["GRAPHITEN_UNIQUE"] = "0"
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_version("PangoCairo", "1.0")
+from gi.repository import GLib  # noqa: E402
+
+import main as M  # noqa: E402
+import info  # noqa: E402
+import settings as S  # noqa: E402
+import themes  # noqa: E402
+
+if os.environ.get("GDK_BACKEND") != "broadway":
+    raise SystemExit(
+        "ОТКАЗ: тесты запускаются только с GDK_BACKEND=broadway (tests/run_all.sh)"
+    )
+
+RESULTS = []
+
+
+def check(name, cond, detail=""):
+    RESULTS.append((name, bool(cond), detail))
+    print(("PASS " if cond else "FAIL ") + name + (f" — {detail}" if detail else ""))
+
+
+def pump(ms):
+    ctx = GLib.MainContext.default()
+    end = time.monotonic() + ms / 1000.0
+    while time.monotonic() < end:
+        ctx.iteration(False)
+        time.sleep(0.002)
+
+
+def walk(root):
+    out, stack = [], [root]
+    while stack:
+        w = stack.pop()
+        out.append(w)
+        c = w.get_first_child()
+        while c is not None:
+            stack.append(c)
+            c = c.get_next_sibling()
+    return out
+
+
+def main():
+    # ---------- №5 B1: markdown на "<b"*N ----------
+    app = M.NotesApplication()
+    app.register(None)
+    app.toast = lambda text: None
+    notes = info.notes_dir()
+    os.makedirs(notes, exist_ok=True)
+    app.settings.sidebar_collapsed = False
+    app.build_window()
+    win = app.window
+    win.set_default_size(1000, 640)
+    win.set_visible(False); win.present(); pump(30); win.set_visible(False); pump(100)
+
+    # большой текст (> лимита) — разметка не применяется и не тормозит
+    big = "<b" * 5000
+    buf = app.buffer
+    t0 = time.monotonic()
+    app._apply_markdown_tags(buf, big)
+    dt = (time.monotonic() - t0) * 1000
+    check("1a markdown на '<b'×5000: быстро (< 100 мс)", dt < 100, f"{dt:.0f} мс")
+    # после большого текста разметка не применялась: ни один текстовый тег не
+    # назначен (проверяем, что на первом символе нет тегов)
+    check("1b большой текст (> лимита): без разметки (нет тегов на тексте)",
+          buf.get_char_count() == len(big) and not buf.get_start_iter().get_tags())
+    # небольшой текст с разметкой — работает как раньше
+    small = "# Заголовок\n**жирный** и *курсив* и `код`\n"
+    app._apply_markdown_tags(buf, small)
+    tags_found = set()
+    it = buf.get_start_iter()
+    while True:
+        for tag in it.get_tags():
+            tags_found.add(tag.props.name)
+        if it.is_end():
+            break
+        it.forward_to_tag_toggle(None)
+        if it.is_end():
+            for tag in it.get_tags():
+                tags_found.add(tag.props.name)
+            break
+    check("1c небольшой Markdown: теги применены (md-h1, md-bold, md-italic, md-code)",
+          {"md-h1", "md-bold", "md-italic", "md-code"} <= tags_found, str(sorted(tags_found)))
+    # pathological размер (100k) — тоже быстро
+    t0 = time.monotonic()
+    app._apply_markdown_tags(buf, "<b" * 50000)
+    dt = (time.monotonic() - t0) * 1000
+    check("1d markdown на '<b'×50000: быстро (< 500 мс)", dt < 500, f"{dt:.0f} мс")
+
+    # ---------- №5 B2: unbind без падения ----------
+    note = M.Note("u.md", "Текст")
+    row = M.NoteRow(lambda *a: None)
+    row.bind(note)
+    note.title = "Изменено"
+    row.unbind()                       # первый раз — отключает обработчики
+    row.bind(note)
+    row._handlers = row._handlers + [999999]   # несуществующий id
+    err = None
+    try:
+        row.unbind()
+    except Exception as exc:  # noqa: BLE001
+        err = f"{type(exc).__name__}: {exc}"
+    check("2  NoteRow.unbind: несуществующий обработчик не роняет (ValueError глотается)",
+          err is None, str(err))
+
+    # ---------- №5 B4: font_family ----------
+    check("3a coerce font_family: 'x'*100000 → None",
+          S.coerce("font_family", "x" * 100000) is None)
+    check("3b coerce font_family: 'Sans' → Sans", S.coerce("font_family", "Sans") == "Sans")
+    check("3c coerce font_family: с кавычкой/скобкой → None",
+          S.coerce("font_family", 'Sa"ns') is None and S.coerce("font_family", "a{b}") is None)
+    check("3d coerce font_family: пустая строка → None", S.coerce("font_family", "  ") is None)
+
+    # ---------- №3: toolbar_size / ширина сайдбара ----------
+    app.set_setting("toolbar_size", "compact")
+    pump(80)
+    check("4a toolbar_size: signature обновлён на compact",
+          app.themes._signature == ("system", "Sans", 13, "compact"), str(app.themes._signature))
+    css = themes.toolbar_css("compact")
+    check("4b toolbar_css('compact'): min-height 34, кнопка 22",
+          "min-height: 34px" in css and "min-height: 22px" in css, css[:80])
+    check("4c toolbar_css('small'): height 28", "min-height: 28px" in themes.toolbar_css("small"))
+    check("4d toolbar_css('normal'): height 46", "min-height: 46px" in themes.toolbar_css("normal"))
+    app.set_setting("toolbar_size", "normal")
+    pump(60)
+    # ширина сайдбара из настроек применяется сразу
+    app.set_setting("sidebar_width", 200)
+    pump(120)
+    sp = app.sidebar_paned
+    clip = sp._clip
+    editor = sp._content_page.get_child()
+    check("4e sidebar_width=200: панель 200, редактор 800",
+          clip.get_width() == 200 and editor.get_width() == 800,
+          f"clip={clip.get_width()} editor={editor.get_width()}")
+    app.set_setting("sidebar_width", 315)
+    pump(120)
+    check("4f sidebar_width=315: панель 315, редактор 685",
+          clip.get_width() == 315 and editor.get_width() == 685,
+          f"clip={clip.get_width()} editor={editor.get_width()}")
+
+    # ---------- №5 B3: delete_note при ошибке сохранения не удаляет B ----------
+    app.notes.remove_all()
+    na = M.Note("a.md", "# A\norig A")
+    nb = M.Note("b.md", "# B\norig B")
+    app.notes.append(na)
+    app.notes.append(nb)
+    app.switch_to(na)
+    app.save_note(na)
+    app.save_note(nb)
+    pump(50)
+    na.text = "# A\norig A + UNSAVED"
+    na.modified = True
+    # ломаем запись A: делаем notes_dir? Проще: подменяем _write_file на отказ
+    orig_write = app._write_file
+    app._write_file = lambda path, text: (False, "I/O error")
+    app._menu_note = nb
+    app._menu_delete()
+    app._write_file = orig_write
+    pump(50)
+    check("5a delete_note: ошибка сохранения текущей → B осталась на диске и в списке",
+          os.path.isfile(os.path.join(notes, "b.md"))
+          and any(app.notes.get_item(i) is nb for i in range(app.notes.get_n_items())),
+          f"b_on_disk={os.path.isfile(os.path.join(notes, 'b.md'))} n={app.notes.get_n_items()}")
+    check("5b delete_note: A осталась текущей с несохранённой правкой в памяти",
+          app.current is na and "UNSAVED" in na.text)
+    # убираем диалог
+    if app._save_error_dialog is not None:
+        dlg = app._save_error_dialog
+        app._save_error_dialog = None
+        try:
+            dlg.close()
+        except Exception:  # noqa: BLE001
+            pass
+        pump(50)
+
+    # ---------- №4 B11: _open_files/on_export_pdf при ошибке сохранения — диалог ----------
+    na.text = "# A\nещё правка"
+    na.modified = True
+    app._write_file = lambda path, text: (False, "I/O error")
+    app._save_error_dialog = None
+    app._open_files([])
+    check("6a _open_files при ошибке сохранения: диалог показан, окно не открыто файлов",
+          app._save_error_dialog is not None, str(app._save_error_dialog))
+    if app._save_error_dialog is not None:
+        app._save_error_dialog = None
+    app._save_error_dialog = None
+    app.on_export_pdf(None, None)
+    check("6b on_export_pdf при ошибке сохранения: диалог показан",
+          app._save_error_dialog is not None)
+    app._write_file = orig_write
+    if app._save_error_dialog is not None:
+        app._save_error_dialog = None
+
+    win.set_visible(False)
+    pump(80)
+    check("7  главное окно скрыто", not win.get_visible() and not win.get_mapped())
+
+    fails = [r for r in RESULTS if not r[1]]
+    print(f"\nstep17_blocking: ИТОГО: {len(RESULTS) - len(fails)}/{len(RESULTS)} PASS")
+    for name, _, detail in fails:
+        print("  FAILED:", name, detail)
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

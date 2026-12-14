@@ -35,11 +35,26 @@ if ! command -v gtk4-broadwayd >/dev/null 2>&1; then
     echo "  Установите: sudo apt install libgtk-4-1 (пакет содержит gtk4-broadwayd)" >&2
     exit 2
 fi
-PORT=$(( 19000 + RANDOM % 300 ))
-BDISPLAY=":$PORT"
+# Свободный порт для broadway (проверяем, что не занят другим процессом).
+BDISPLAY=""
+for _try in 1 2 3 4 5 6 7 8 9 10; do
+    PORT=$(( 20000 + RANDOM % 2000 ))
+    if ! (exec 3<>/dev/tcp/127.0.0.1/"$PORT") 2>/dev/null; then
+        BDISPLAY=":$PORT"
+        break
+    fi
+done
+if [ -z "$BDISPLAY" ]; then
+    echo "ОШИБКА: не найден свободный порт для broadway" >&2
+    exit 2
+fi
 gtk4-broadwayd --port="$PORT" "$BDISPLAY" >"$WORK/broadwayd.log" 2>&1 &
 BROADWAY_PID=$!
-sleep 0.6
+# ждём, пока broadway начнёт слушать порт (до 3 с)
+for _i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+    if (exec 3<>/dev/tcp/127.0.0.1/"$PORT") 2>/dev/null; then break; fi
+    sleep 0.2
+done
 export GDK_BACKEND=broadway BROADWAY_DISPLAY="$BDISPLAY"
 
 run_one() { # имя_файла [аргумент]
