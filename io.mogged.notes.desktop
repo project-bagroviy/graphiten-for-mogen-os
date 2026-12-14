@@ -1,0 +1,12 @@
+[Desktop Entry]
+Name=Graphiten
+GenericName=Notes
+Comment=Простой редактор заметок
+Exec=graphiten %U
+Icon=io.mogged.notes
+Terminal=false
+Type=Application
+Categories=Utility;TextEditor;
+Keywords=notes;заметки;editor;graphite;
+StartupNotify=true
+StartupWMClass=io.mogged.notes

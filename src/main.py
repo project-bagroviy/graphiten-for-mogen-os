@@ -1,0 +1,2300 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Graphiten — редактор заметок для GNOME (GTK4 + Libadwaita).
+
+Заметки хранятся в ~/.local/share/mogged_notes/ (*.md, *.txt).
+Настройки — в ~/.config/mogged_notes/settings.json.
+Темы — в themes.py, настройки — в settings.py.
+"""
+
+import os
+import re
+import shutil
+import sys
+import time
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+gi.require_version("PangoCairo", "1.0")
+
+from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango, PangoCairo
+
+import info
+import installer
+from settings import (  # noqa: F401
+    ANIMATION_MAX,
+    ANIMATION_MIN,
+    DEFAULTS,
+    FONT_MAX,
+    FONT_MIN,
+    SIDEBAR_MAX,
+    SIDEBAR_MIN,
+    Settings,
+    choices_for,
+    list_fonts,
+    spec_for,
+)
+from themes import THEMES, THEME_ORDER, ThemeManager, line_highlight_rgba
+
+
+# CSS-классы интерфейса. В C — #define или enum; CSS в themes.py ссылается
+# ровно на эти имена.
+APP_CLASS_WINDOW = "app-window"
+APP_CLASS_SIDEBAR = "app-sidebar"
+APP_CLASS_SIDEBAR_TRACK = "app-sidebar-track"
+APP_CLASS_EDITOR = "app-editor"
+APP_CLASS_IDLE = "app-idle"
+APP_CLASS_FULLSCREEN = "is-fullscreen"
+APP_CLASS_PREFS_WINDOW = "prefs-window"
+APP_CLASS_REFERENCE = "app-reference"
+APP_CLASS_MONO = "app-mono"
+APP_CLASS_ADVANCED = "advanced-settings"
+APP_CLASS_ADVANCED_WARNING = "advanced-warning"
+# Классы диалога переименования (стили — в BASE_CSS, themes.py).
+APP_CLASS_DIALOG_ROOT = "dialog-root"
+APP_CLASS_DIALOG_CONTENT = "dialog-content"
+APP_CLASS_DIALOG_ENTRY = "dialog-entry"
+APP_CLASS_DIALOG_FIXED = "dialog-fixed"
+APP_CLASS_DIALOG_ANIMATED = "dialog-animated"
+APP_CLASS_DIALOG_SAVE = "dialog-save-button"
+
+SIDEBAR_TITLE = "Мои заметки"
+
+# Кнопки диалога переименования: геометрия задаётся здесь и в CSS одинаково.
+DIALOG_BUTTON_WIDTH = 96
+DIALOG_BUTTON_HEIGHT = 28
+
+# Доля ширины редактора, занятая текстом (ключи совпадают с EDITOR_WIDTHS
+# в settings.py; для C это enum + таблица долей).
+EDITOR_WIDTH_FRACTIONS = {"narrow": 0.5, "medium": 0.7, "wide": 1.0}
+
+
+def editor_column_margins(width, preset, margins):
+    """Поля слева/справа для колонки текста.
+
+    Ширина 0 означает «неизвестно»: в этом случае полей не ставим, чтобы
+    раскладка не получила ложный огромный отступ до первого выделения.
+
+    В C — ровно та же арифметика; единый вход для пресета ширины и отступов.
+    """
+    if width <= 0:
+        return 0
+    fraction = EDITOR_WIDTH_FRACTIONS.get(preset, 1.0)
+    filler = 12 if margins else 0
+    span = max(0, width - 2 * filler)
+    return max(0, int(round((1.0 - fraction) / 2.0 * span)))
+
+
+# Встроенный просмотрщик: расширения, которые открываем сами, и те,
+# которым нужен моноширинный шрифт.
+TEXT_VIEWER_EXTS = (
+    ".md", ".txt", ".sh", ".py", ".js", ".ts", ".rs", ".c", ".cpp", ".h",
+    ".hpp", ".json", ".xml", ".html", ".css", ".toml", ".yaml", ".yml",
+)
+MONOSPACE_EXTS = (
+    ".sh", ".py", ".js", ".ts", ".rs", ".c", ".cpp", ".h", ".hpp",
+    ".json", ".toml", ".yaml", ".yml",
+)
+
+
+def _ellipsize(line, limit):
+    """Обрезать строку по границе слова и поставить многоточие."""
+    if len(line) <= limit:
+        return line
+    cut = line[: limit - 1]
+    if " " in cut:
+        cut = cut.rsplit(" ", 1)[0]
+    return cut.rstrip() + "…"
+
+
+def derive_title(text: str) -> str:
+    """Заголовок заметки: первая непустая строка (без маркера «#»),
+    не длиннее MAX_TITLE символов."""
+    for line in text.splitlines():
+        line = line.strip()
+        if line:
+            line = re.sub(r"^#{1,6}\s*", "", line).strip()
+            return _ellipsize(line, info.MAX_TITLE) or "Без названия"
+    return "Без названия"
+
+
+def derive_snippet(text: str) -> str:
+    """Превью: вторая непустая строка, не длиннее MAX_SNIPPET символов."""
+    seen = 0
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        seen += 1
+        if seen >= 2:
+            return _ellipsize(line, info.MAX_SNIPPET)
+    return ""
+
+
+class Note(GObject.Object):
+    __gtype_name__ = "MoggedNote"
+
+    filename = GObject.Property(type=str, default="")
+    title = GObject.Property(type=str, default="Без названия")
+    snippet = GObject.Property(type=str, default="")
+    modified = GObject.Property(type=bool, default=False)
+    # Текст — тоже свойство: в C это поле структуры, и всё, что его меняет,
+    # обязано пересчитывать заголовок и превью.
+    text = GObject.Property(type=str, default="")
+
+    def __init__(self, filename="", text=""):
+        super().__init__()
+        self.filename = filename
+        self.text = text
+        self.title = derive_title(text)
+        self.snippet = derive_snippet(text)
+
+
+class EditorPane(Gtk.Box):
+    """Панель редактора: сообщает актуальную ширину для ширины колонки текста.
+
+    В GTK 4 хука `size-allocate` нет, поэтому ширину отслеживаем через
+    сигнал `notify::width` (сужение окна сайдбаром, смена размера окна).
+    """
+
+    def __init__(self, on_width=None, **kwargs):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, **kwargs)
+        self._on_width = on_width
+        self._adjusting = False
+        if on_width is not None:
+            self.connect("notify::width", self._width_changed)
+
+    def _width_changed(self, widget, _pspec):
+        # Поля, которые ставит обработчик, сами меняют ширину и вызывают этот
+        # же сигнал — повторный проход не нужен и даёт «дрожание» полей.
+        if self._adjusting or not self.get_mapped():
+            return
+        self._adjusting = True
+        try:
+            self._on_width(widget.get_width())
+        finally:
+            self._adjusting = False
+
+
+class SidebarSplit:
+    """Обёртка над штатным `Adw.NavigationSplitView` (сайдбар + редактор).
+
+    Раньше здесь был самодельный `Gtk.Box` с пересчётом ширины вручную —
+    отсюда расхождения с интерфейсом (отступы, границы, поведение при
+    сворачивании) и баг «текст уезжает, а панель исчезает».
+    `Adw.NavigationSplitView` — финальный тип libadwaita 1.7, наследовать
+    нельзя, поэтому держим его композицией: приложение говорит «ширина»,
+    «сторона», «свернуть», а раскладкой и анимацией занимается libadwaita.
+
+    В C это просто `AdwNavigationSplitView*` и те же свойства.
+    """
+
+    def __init__(self, animation_duration=300, **kwargs):
+        self.widget = Adw.NavigationSplitView(**kwargs)
+        self._sidebar_page = None
+        self._content_page = None
+        self._sidebar_width = 315
+        self._duration = max(0, int(animation_duration))
+
+    # --------------------------------------------------------------- состав
+
+    def set_sidebar_widget(self, widget):
+        self._sidebar_page = Adw.NavigationPage(child=widget, title="Заметки")
+        self.widget.props.sidebar = self._sidebar_page
+        self._apply_sidebar_width()
+
+    def set_content_widget(self, widget):
+        self._content_page = Adw.NavigationPage(child=widget, title="Редактор")
+        self.widget.props.content = self._content_page
+        self._apply_sidebar_width()
+
+    # ------------------------------------------------------------ настройки
+
+    def set_sidebar_position(self, position):
+        right = position == "right"
+        self.widget.props.sidebar_position = (
+            Gtk.PackType.END if right else Gtk.PackType.START
+        )
+
+    def editor_width_for(self, window_width, sidebar_width, collapsed):
+        """Ширина редактора при заданной ширине окна (для колонки текста)."""
+        if collapsed:
+            return max(0, window_width)
+        return max(0, window_width - sidebar_width)
+
+    def actual_editor_width(self):
+        """Фактическая ширина редактора сейчас (с учётом узкого окна и свёрнутости)."""
+        widget = self._content_page.get_child() if self._content_page else None
+        if widget is not None and widget.get_width() > 0 and widget.get_mapped():
+            return widget.get_width()
+        return 0
+
+    def set_sidebar_width(self, width):
+        self._sidebar_width = max(0, int(width))
+        self._apply_sidebar_width()
+
+    def _apply_sidebar_width(self):
+        # libadwaita берёт min/max и «долю»: максимум = настроенной ширине,
+        # поэтому панель никогда не раздувается сильнее, а на узком окне
+        # ужимается сама, не ломая раскладку.
+        self.widget.props.min_sidebar_width = 0
+        self.widget.props.max_sidebar_width = self._sidebar_width
+        self.widget.props.sidebar_width_fraction = 0.6
+
+    def get_displayed_width(self, window_width=0):
+        width = self._sidebar_width
+        if window_width <= 0 and self.widget.get_root() is not None:
+            window_width = self.widget.get_root().get_width()
+        if window_width <= 0:
+            return width
+        return min(width, max(0, window_width - 240))
+
+    # ---------------------------------------------------------- сворачивание
+
+    def set_reveal(self, revealed):
+        """`revealed=False` — свернуть сайдбар (виден только редактор).
+
+        `NavigationSplitView` в широком режиме держит обе панели рядом, и
+        `show_content` там сайдбар не прячет. Поэтому приложение явно прячет
+        sidebar-страницу: в раскладке libadwaita она перестаёт занимать место.
+        (Строго «уехать» анимацией этого не сделать — финальный тип
+        libadwaita не даёт переопределить раскладку; сворачивание мгновенное,
+        как закрытие страницы в штатной навигации.)
+        """
+        widget = self.widget
+        sidebar_page = widget.props.sidebar
+        if sidebar_page is None:
+            return
+        if widget.props.collapsed:
+            widget.props.show_content = not revealed
+        else:
+            sidebar_page.props.visible = bool(revealed)
+            widget.props.show_content = True
+
+    def get_reveal(self):
+        sidebar = self.widget.props.sidebar
+        return bool(sidebar is not None and sidebar.props.visible
+                    and (not self.widget.props.collapsed
+                         or self.widget.props.show_content))
+
+    def set_reveal_duration(self, duration):
+        self._duration = max(0, int(duration))
+
+    def is_collapsed(self):
+        return self.widget.props.collapsed
+
+    # Удобные прокси, чтобы остальной код не знал про композицию.
+    def set_css_classes(self, classes):
+        self.widget.set_css_classes(classes)
+
+    def add_css_class(self, name):
+        self.widget.add_css_class(name)
+
+    def get_first_child(self):
+        return self.widget.get_first_child()
+
+
+class NoteRow(Gtk.Box):
+    """Строка списка заметок.
+
+    Один класс на всю строку: на C он станет `GraphitenNoteRow` с полями
+    (label, label, button, handlers[]) вместо `get_first_child()`-костылей
+    и динамических атрибутов на GtkListItem.
+    """
+
+    def __init__(self, on_menu):
+        """on_menu(button, note) — обработчик кнопки «⋯» (без capture заметки:
+        строка переиспользуется для разных заметок)."""
+        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        self._on_menu = on_menu
+        self.set_margin_top(6)
+        self.set_margin_bottom(6)
+        self.set_margin_start(8)
+        self.set_margin_end(4)
+
+        text_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2, hexpand=True)
+        self.title_label = Gtk.Label(
+            xalign=0,
+            ellipsize=Pango.EllipsizeMode.END,
+            max_width_chars=info.MAX_TITLE,
+            css_classes=["note-title"],
+        )
+        self.snippet_label = Gtk.Label(
+            xalign=0,
+            ellipsize=Pango.EllipsizeMode.END,
+            css_classes=["note-snippet", "dim-label"],
+        )
+        text_box.append(self.title_label)
+        text_box.append(self.snippet_label)
+
+        self.menu_button = Gtk.Button(
+            icon_name="view-more-symbolic",
+            tooltip_text="Действия с заметкой",
+            valign=Gtk.Align.CENTER,
+            css_classes=["flat"],
+        )
+        self.menu_button.connect("clicked", self._menu_clicked)
+
+        self.append(text_box)
+        self.append(self.menu_button)
+        # NOTE: поле называем note, а не current — в C это обычное поле структуры.
+        self.note = None
+        self._handlers = []
+
+    def _menu_clicked(self, button):
+        note = self.note
+        if note is not None:
+            self._on_menu(button, note)
+
+    def bind(self, note):
+        self.unbind()
+        self.note = note
+        self._sync_title()
+        self._sync_snippet()
+        self._handlers = [
+            note.connect("notify::title", self._on_title),
+            note.connect("notify::snippet", self._on_snippet),
+        ]
+
+    def unbind(self):
+        if self.note is not None:
+            for handler_id in self._handlers:
+                self.note.disconnect(handler_id)
+        self._handlers = []
+        self.note = None
+
+    def _on_title(self, note, _pspec):
+        self._sync_title()
+
+    def _on_snippet(self, note, _pspec):
+        self._sync_snippet()
+
+    def _sync_title(self):
+        if self.note is not None:
+            self.title_label.set_text(self.note.title)
+
+    def _sync_snippet(self):
+        if self.note is None:
+            return
+        self.snippet_label.set_text(self.note.snippet)
+        self.snippet_label.set_visible(bool(self.note.snippet))
+
+
+class NotesApplication(Adw.Application):
+    def __init__(self):
+        # Запуск как отдельного файла / скрипта всегда открывает собственное окно:
+        # без NON_UNIQUE второй запуск при живом первом экземпляре становился
+        # «remote» и молча завершался с кодом 0, не показывая окна.
+        unique = os.environ.get("GRAPHITEN_UNIQUE", "1") == "1"
+        flags = (
+            Gio.ApplicationFlags.DEFAULT_FLAGS
+            if unique
+            else Gio.ApplicationFlags.NON_UNIQUE
+        )
+        # Запуск `graphiten file.md` открывает файл в просмотрщике
+        # (HANDLES_OPEN + do_open).
+        super().__init__(application_id=info.APP_ID, flags=flags)
+        self.settings = Settings()
+        self.themes = ThemeManager()
+
+        self.window = None
+        self.prefs_window = None
+        self.prefs_reset_button = None
+        self.notes = Gio.ListStore.new(Note)
+        self.current = None
+        self.loading = False
+        self.last_edit = time.monotonic()
+
+        self.buffer = None
+        self.text_view = None
+        self.editor_box = None
+        self.status_label = None
+        self.stack = None
+        self.selection = None
+        self.sidebar_stack = None
+        self.sidebar_toolbar = None
+        self.content_area = None
+        self.sidebar_paned = None
+        self.header = None
+        self.delete_button = None
+        self.title_label = None
+        self.collapse_button = None
+        self.toast_overlay = None
+        self.font_dropdown = None
+        self.font_list = []
+        self.install_switch = None
+        self._install_guard = False
+
+        self.note_menu = None
+        self._menu_note = None
+
+        # Запуск с файлами (`graphiten file.md`): при активации не открываем
+        # последнюю заметку и не показываем главное окно — open() приходит
+        # отдельно и показывает просмотрщик.
+        self._launch_files = False
+        # Подготовка к выходу (сохранение, настройки). Повторная активация
+        # во время неё, как и мигание окна в панели, не должна отменять выход.
+        self._shutting_down = False
+
+        self.line_tag = None
+        self._hl_active = False
+        self._hl_start_line = -1
+        self._editor_margin = -1
+
+        # Печать: (номер строки, ссылка на лейаут) на страницу. Ссылки держим,
+        # потому что `draw-page` приходит ПОСЛЕ `begin-print`, и лейаут к этому
+        # времени уже освобождён печатью.
+        self.print_pages = []
+        self.print_text = None
+        self.print_font = None
+        self.print_width = 0
+        self.print_line_height = 16
+
+        self.create_action("new-note", self.on_new_note, ["<primary>n"])
+        self.create_action("delete-note", self.on_delete_note)
+        self.create_action("quit", self.on_quit, ["<primary>q"])
+        self.create_action("preferences", self.on_preferences, ["<primary>comma"])
+        self.create_action("export-pdf", self.on_export_pdf, ["<primary>p"])
+        self.create_action(
+            "save-note", self.on_save_note, ["<primary>s"]
+        )
+        self.create_action("open-file", self.on_open_file, ["<primary>o"])
+        self.create_action(
+            "open-notes-dir", lambda *_: self.on_open_notes_dir()
+        )
+        self.create_action("fullscreen", self.on_toggle_fullscreen, ["F11"])
+        self.create_action("toggle-sidebar", self.on_toggle_sidebar, ["F9"])
+        self.create_action(
+            "zoom-in", self.on_zoom_in, ["<primary>plus", "<primary>equal"]
+        )
+        self.create_action("zoom-out", self.on_zoom_out, ["<primary>minus"])
+        self.create_action("zoom-reset", self.on_zoom_reset, ["<primary>0"])
+
+        self.install_action = Gio.SimpleAction.new_stateful(
+            "install-state", None, GLib.Variant.new_boolean(installer.is_installed())
+        )
+        self.install_action.connect("activate", self.on_install_toggled)
+        self.add_action(self.install_action)
+        # Только после super().__init__(): до него GObject ещё не инициализирован.
+        # Подписка на `open` нужна для повторного вызова у живого экземпляра;
+        # файлы при старте приходят через do_open().
+
+    # ---------------------------------------------------------------- actions
+
+    def create_action(self, name, callback, shortcuts=None):
+        action = Gio.SimpleAction.new(name, None)
+        action.connect("activate", callback)
+        self.add_action(action)
+        if shortcuts:
+            self.set_accels_for_action(f"app.{name}", shortcuts)
+
+    def on_new_note(self, action, param):
+        self.save_current()
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        note = Note(f"zametka-{stamp}.md", "")
+        self.notes.insert(0, note)
+        self._open_note(0)
+        self.text_view.grab_focus()
+
+    def on_save_note(self, action, param):
+        note = self.current
+        if note is None:
+            self.toast("Нет открытой заметки")
+            return
+        # Ctrl+S — сохранить файл: открываем диалог выбора места,
+        # по умолчанию — папка документов с заголовком заметки.
+        dialog = Gtk.FileDialog(title="Сохранить заметку как файл")
+        documents = GLib.get_user_special_dir(
+            GLib.UserDirectory.DIRECTORY_DOCUMENTS
+        ) or os.path.expanduser("~")
+        suggested = os.path.join(
+            documents, f"{self._safe_export_name(note.title)}.md"
+        )
+        dialog.set_initial_name(os.path.basename(suggested))
+        dialog.set_initial_folder(Gio.File.new_for_path(documents))
+
+        def on_saved(dlg, result):
+            try:
+                target = dlg.save_finish(result)
+            except GLib.Error:
+                return
+            if target is None:
+                return
+            if not self._write_file(target.get_path(), note.text):
+                self.toast(f"Не удалось сохранить: {target.get_path()}")
+                return
+            self.update_status()
+            self.toast(f"Сохранено: {os.path.basename(target.get_path())}")
+
+        dialog.save(self.window, None, on_saved)
+
+    def on_delete_note(self, action, param):
+        if self.current is not None:
+            self.delete_note(self.current)
+
+    def delete_note(self, note):
+        # Порядок важен: сначала сохраняем ТЕКУЩУЮ заметку (если удаляем не её),
+        # иначе несохранённые правки терялись вместе с self.current = None.
+        if note is not self.current:
+            self.save_current()
+        position = self.find_note(note)
+        path = os.path.join(info.notes_dir(), note.filename)
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        except OSError as exc:
+            print(f"Не удалось удалить {path}: {exc}", file=sys.stderr)
+        self.current = None
+        note.modified = False
+        if position is not None:
+            self.notes.remove(position)
+        # Открыть соседнюю заметку, если что-то осталось.
+        count = self.notes.get_n_items()
+        if count > 0:
+            target = position if position is not None else 0
+            target = max(0, min(target, count - 1))
+            self.selection.select_item(target, True)
+            self.switch_to(self._selected_item())
+        else:
+            self.switch_to(None)
+
+    # --------------------------------------------------------------- zoom
+
+    def zoom_by(self, delta):
+        size = max(FONT_MIN, min(FONT_MAX, int(self.settings.font_size) + delta))
+        if size != self.settings.font_size:
+            self.set_setting("font_size", size)
+        self.toast(f"Масштаб: {size} pt")
+
+    def on_zoom_in(self, action, param):
+        self.zoom_by(1)
+
+    def on_zoom_out(self, action, param):
+        self.zoom_by(-1)
+
+    def on_zoom_reset(self, action, param):
+        self.set_setting("font_size", DEFAULTS["font_size"])
+        self.toast(f"Масштаб: {DEFAULTS['font_size']} pt")
+
+    def on_text_scroll(self, controller, dx, dy):
+        state = controller.get_current_event_state()
+        if state & Gdk.ModifierType.CONTROL_MASK:
+            self.zoom_by(-1 if dy > 0 else 1)
+            return True
+        return False
+
+    # ---------------------------------------------------------- installation
+
+    def on_install_toggled(self, action, param):
+        current = action.get_state().get_boolean()
+        if current:
+            ok, message = installer.uninstall()
+        else:
+            ok, message = installer.install()
+        if ok:
+            action.set_state(GLib.Variant.new_boolean(not current))
+            if self.install_switch is not None:
+                self.install_switch.set_active(not current)
+        self.toast(message)
+
+    def toggle_fullscreen(self):
+        if self.window is None:
+            return
+        if self.window.is_fullscreen():
+            self.window.unfullscreen()
+        else:
+            self.window.fullscreen()
+
+    def on_toggle_fullscreen(self, action, param):
+        self.toggle_fullscreen()
+
+    def on_open_file(self, action, param):
+        """Выбор файла для просмотра: диалог открытия → встроенный
+        просмотрщик для текста и кода, системное приложение для остального."""
+        dialog = Gtk.FileDialog(title="Открыть файл")
+        dialog.set_initial_folder(Gio.File.new_for_path(info.notes_dir()))
+
+        def on_chosen(dlg, result):
+            try:
+                chosen = dlg.open_finish(result)
+            except GLib.Error:
+                return
+            if chosen is not None and chosen.get_path():
+                self.open_file_in_viewer(chosen.get_path())
+
+        dialog.open(self.window, None, on_chosen)
+
+    def do_open(self, files, n_files, hint):
+        """Файлы из командной строки (`graphiten file.md`)."""
+        if self.window is None:
+            self.build_window()
+        self._launch_files = True
+        self.on_open(self, files, hint)
+
+    def on_open(self, *args):
+        # GIO в разных версиях передаёт в `open` разное число аргументов
+        # (файлы — второй); лишние не нужны и не должны ронять обработчик.
+        files = args[1] if len(args) > 1 else []
+        self.save_current()
+        if not files:
+            return
+        if self.window is not None:
+            # Редактор показываем сразу: просмотрщик — отдельный диалог над
+            # ним. Окно ещё не отрисовано, но файл открывается без ожидания.
+            self.window.present()
+        for path in files:
+            self.open_file_in_viewer(path)
+
+    def on_preferences(self, action, param):
+        if self.prefs_window is None:
+            self.build_preferences_window()
+        if self.prefs_window is not None:
+            self.prefs_window.present()
+
+    def on_export_pdf(self, action, param):
+        note = self.current
+        if note is None:
+            return
+        self.save_current()
+        self.print_pages = []
+        self.print_text = None
+        operation = Gtk.PrintOperation.new()
+        operation.set_job_name(note.title)
+        # GTK 4.18 требует export_filename для действия EXPORT.
+        documents = GLib.get_user_special_dir(
+            GLib.UserDirectory.DIRECTORY_DOCUMENTS
+        )
+        directory = documents if documents else os.path.expanduser("~")
+        operation.set_export_filename(
+            os.path.join(directory, f"{self._safe_export_name(note.title)}.pdf")
+        )
+        operation.connect("begin-print", self.on_begin_print, note)
+        operation.connect("draw-page", self.on_draw_page, note)
+        result = operation.run(
+            Gtk.PrintOperationAction.EXPORT, self.window
+        )
+        if result == Gtk.PrintOperationResult.APPLY:
+            self.toast("Заметка экспортирована в PDF")
+        elif result == Gtk.PrintOperationResult.ERROR:
+            self.toast("Не удалось экспортировать в PDF")
+
+    def _safe_export_name(self, title):
+        name = re.sub(r'[\\/:*?"<>|]', "_", title).strip()
+        return name[:80] if name else "заметка"
+
+    # ------------------------------------------------------------- lifecycle
+
+    def do_startup(self):
+        Adw.Application.do_startup(self)
+        # Сохранение и выход — явный обработчик `shutdown` (в Python
+        # do_shutdown() не вызывается автоматически, вместо него connect).
+        self.connect("shutdown", self.on_shutdown)
+        self.load_notes()
+        self._backup_notes()
+        GLib.timeout_add_seconds(info.AUTOSAVE_SECONDS, self.on_autosave_timer)
+
+        self.settings.connect("notify::theme", self.on_look_changed)
+        self.settings.connect("notify::font-family", self.on_look_changed)
+        self.settings.connect("notify::font-size", self.on_look_changed)
+        self.settings.connect(
+            "notify::sidebar-position", self.on_sidebar_position_changed
+        )
+        self.settings.connect(
+            "notify::sidebar-width", self.on_sidebar_width_changed
+        )
+        self.settings.connect(
+            "notify::sidebar-collapsed", self.on_sidebar_collapsed_changed
+        )
+        self.settings.connect("notify::show-toolbar", self.on_toolbar_changed)
+        self.settings.connect("notify::toolbar-size", self.on_look_changed)
+        self.settings.connect("notify::editor-width", self.on_editor_width_changed)
+        self.settings.connect(
+            "notify::editor-margins", self.on_editor_margins_changed
+        )
+        self.settings.connect(
+            "notify::highlight-current-line", self.on_highlight_changed
+        )
+        self.settings.connect(
+            "notify::sidebar-animation-duration", self.on_anim_duration_changed
+        )
+        self.settings.connect(
+            "notify::detach-settings-window", self.on_detach_settings_changed
+        )
+
+    def on_shutdown(self, _app):
+        # Настройки сохраняются и при закрытии последнего окна, не только
+        # через Ctrl+Q.
+        self.settings.save()
+
+    def on_quit(self, action, param):
+        self.request_quit()
+
+    def request_quit(self):
+        """Единая точка выхода: сначала сохранить, потом закрыть окна.
+
+        Закрытие каждого окна — обычный close-request; приложение выходит
+        само, когда закрыто последнее окно. Отдельный app.quit() не нужен и
+        опасен: активная активация может его отменить, и тогда «окна нет,
+        а приложение висит» — пришлось бы убивать процесс.
+        """
+        self.save_current()
+        self.settings.save()
+        self._shutting_down = True
+        for window in list(self.get_windows()):
+            window.close()
+        # Если окон не было (например, осталось только невидимое), закрываемся.
+        if not self.get_windows():
+            self.quit()
+
+    def do_activate(self):
+        if self._shutting_down:
+            return
+        # Уже обработано в do_open() для запуска с файлами: второй проход
+        # пересоздал бы окно и заново открыл последнюю заметку.
+        if self._launch_files:
+            return
+        if self.window is None:
+            self.build_window()
+        if not self.window.get_visible():
+            self.window.present()
+        self.themes.apply(
+            self.settings.theme,
+            self.settings.font_family,
+            self.settings.font_size,
+            self.settings.toolbar_size,
+        )
+        self.apply_editor_width()
+        self.update_line_highlight()
+        self.apply_collapsed()
+        self.apply_sidebar_width()
+        self._maybe_offer_desktop_shortcut()
+        self.ensure_note_open()
+
+    # -------------------------------------------------- desktop integration
+
+    def _maybe_offer_desktop_shortcut(self):
+        """При первом запуске установленной (deb) версии предлагает ярлык."""
+        if not os.environ.get("GRAPHITEN_INSTALLED"):
+            return
+        marker = os.path.expanduser(
+            "~/.config/mogged_notes/.desktop_shortcut_done"
+        )
+        if os.path.exists(marker):
+            return
+        desktop_dir = GLib.get_user_special_dir(
+            GLib.UserDirectory.DIRECTORY_DESKTOP
+        )
+        if not desktop_dir or not os.path.isdir(desktop_dir):
+            return
+        target = os.path.join(desktop_dir, info.APP_DESKTOP_NAME)
+        source = os.path.join("/usr/share/applications", info.APP_DESKTOP_NAME)
+        if not os.path.exists(source):
+            return
+        if os.path.exists(target):
+            self._mark_desktop_shortcut_done(marker)
+            return
+        dialog = Adw.AlertDialog(
+            heading="Создать ярлык на рабочем столе?",
+            body="Graphiten будет доступен с рабочего стола в один клик.",
+        )
+        dialog.add_response("later", "Не сейчас")
+        dialog.add_response("create", "Создать")
+        dialog.set_response_appearance(
+            "create", Adw.ResponseAppearance.SUGGESTED
+        )
+        dialog.set_default_response("create")
+        dialog.set_close_response("later")
+        dialog.connect(
+            "response",
+            self._on_desktop_shortcut_response,
+            source,
+            target,
+            marker,
+        )
+        dialog.present(self.window)
+
+    def _on_desktop_shortcut_response(
+        self, dialog, response, source, target, marker
+    ):
+        if response == "create":
+            try:
+                shutil.copyfile(source, target)
+                os.chmod(target, 0o755)
+                self._trust_desktop_file(target)
+                self.toast("Ярлык создан на рабочем столе")
+            except OSError as exc:
+                self.toast(f"Не удалось создать ярлык: {exc}")
+        self._mark_desktop_shortcut_done(marker)
+
+    def _mark_desktop_shortcut_done(self, marker):
+        try:
+            os.makedirs(os.path.dirname(marker), exist_ok=True)
+            with open(marker, "w", encoding="utf-8") as fh:
+                fh.write("done\n")
+        except OSError:
+            pass
+
+    def _trust_desktop_file(self, path):
+        try:
+            file = Gio.File.new_for_path(path)
+            gio_info = Gio.FileInfo.new()
+            gio_info.set_attribute_boolean("metadata::trusted", True)
+            file.set_attributes_from_info(
+                gio_info, Gio.FileQueryInfoFlags.NONE, None
+            )
+        except Exception:
+            pass
+
+    def _backup_notes(self):
+        """Копия папки заметок перед стартом — защита от потери данных.
+
+        Копируем файл за файлом: недоступность одного файла или каталога не
+        должна давать громоздкое сообщение в консоль и не должна валить
+        остальной бэкап. В обычном запуске приложение молчит; подробности
+        видны только с `GRAPHITEN_DEBUG=1`.
+        """
+        source = info.notes_dir()
+        if not os.path.isdir(source):
+            return
+        failed = 0
+        for name in os.listdir(source):
+            path = os.path.join(source, name)
+            if not os.path.isfile(path) or not name.lower().endswith((".md", ".txt")):
+                continue
+            try:
+                destination = os.path.join(info.backup_dir(), name)
+                if (os.path.exists(destination)
+                        and os.path.getmtime(destination) >= os.path.getmtime(path)):
+                    continue
+                os.makedirs(info.backup_dir(), exist_ok=True)
+                with open(path, "rb") as src, open(destination, "wb") as dst:
+                    dst.write(src.read())
+            except OSError:
+                failed += 1
+        if failed and os.environ.get("GRAPHITEN_DEBUG"):
+            print(f"Резервная копия: не удалось скопировать файлов: {failed}",
+                  file=sys.stderr)
+
+    def on_autosave_timer(self):
+        # Автосохранение через 5 секунд после последнего нажатия клавиши
+        if self.current is not None and self.current.modified:
+            if time.monotonic() - self.last_edit >= info.AUTOSAVE_SECONDS:
+                self.save_current()
+        return GLib.SOURCE_CONTINUE
+
+    def on_close_request(self, window):
+        self.save_current()
+        self.settings.save()
+        if window is self.window:
+            self.window = None
+        return False
+
+    # ------------------------------------------------------- settings apply
+
+    def on_look_changed(self, obj, pspec):
+        if Gdk.Display.get_default() is None:
+            return
+        self.themes.apply(
+            self.settings.theme,
+            self.settings.font_family,
+            self.settings.font_size,
+            self.settings.toolbar_size,
+        )
+        self.apply_line_tag_color()
+
+    def on_sidebar_position_changed(self, obj, pspec):
+        self.apply_sidebar_position()
+
+    def on_sidebar_width_changed(self, obj, pspec):
+        self.apply_sidebar_width()
+        self.apply_editor_width()
+
+    def on_sidebar_collapsed_changed(self, obj, pspec):
+        self.apply_collapsed()
+        # Свёрнутый сайдбар освобождает место: колонка текста может расти,
+        # пока идёт анимация; поля не пересчитываются от промежуточных ширины.
+        self.apply_editor_width()
+
+    def on_toolbar_changed(self, obj, pspec):
+        if self.header is not None:
+            self.update_controls()
+
+    def on_editor_width_changed(self, obj, pspec):
+        self.apply_editor_width()
+
+    def on_editor_margins_changed(self, obj, pspec):
+        self.apply_editor_margins()
+
+    def on_highlight_changed(self, obj, pspec):
+        self.update_line_highlight()
+
+    def on_anim_duration_changed(self, obj, pspec):
+        if self.sidebar_paned is not None:
+            self.sidebar_paned.set_reveal_duration(
+                self.settings.sidebar_animation_duration
+            )
+
+    def on_detach_settings_changed(self, obj, pspec):
+        # This will be applied next time preferences window is opened
+        pass
+
+    def set_setting(self, key, value):
+        setattr(self.settings, key, value)
+        self.settings.save()
+
+    # -------------------------------------------------------- sidebar/paned
+
+    def apply_sidebar_position(self):
+        if self.sidebar_paned is not None:
+            self.sidebar_paned.set_sidebar_position(
+                self.settings.sidebar_position
+            )
+
+    def apply_sidebar_width(self):
+        if self.sidebar_paned is not None:
+            self.sidebar_paned.set_sidebar_width(self.settings.sidebar_width)
+
+    def on_toggle_sidebar(self, action, param):
+        self.toggle_sidebar()
+
+    def toggle_sidebar(self):
+        # set_setting() уведомляет обработчик notify::sidebar-collapsed,
+        # он и сворачивает сайдбар, и пересчитывает колонку текста.
+        self.set_setting(
+            "sidebar_collapsed", not self.settings.sidebar_collapsed
+        )
+        # Animate the sidebar
+        if self.sidebar_paned is not None:
+            self.sidebar_paned.set_reveal_duration(
+                self.settings.sidebar_animation_duration
+            )
+
+    def _collapse_icon(self):
+        """Возвращает реально существующую в теме иконку для кнопки сайдбара."""
+        try:
+            theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+            for name in ("sidebar-show-symbolic", "go-previous-symbolic",
+                         "go-next-symbolic"):
+                if theme.has_icon(name):
+                    return name
+        except Exception:
+            pass
+        return "go-previous-symbolic"
+
+    def _update_collapse_icon(self):
+        if self.collapse_button is None:
+            return
+        try:
+            theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
+            if theme.has_icon("sidebar-show-symbolic"):
+                self.collapse_button.set_icon_name("sidebar-show-symbolic")
+                return
+        except Exception:
+            pass
+        self.collapse_button.set_icon_name(
+            "go-next-symbolic"
+            if self.settings.sidebar_collapsed
+            else "go-previous-symbolic"
+        )
+
+    def apply_collapsed(self):
+        if self.sidebar_paned is None:
+            return
+        self.sidebar_paned.set_reveal(not self.settings.sidebar_collapsed)
+        self._update_collapse_icon()
+
+    def update_controls(self):
+        if self.header is None:
+            return
+        self.header.set_visible(bool(self.settings.show_toolbar))
+
+    def apply_editor_width(self):
+        """Поля колонки текста по пресету.
+
+        Ширина берётся у фактической панели редактора, когда он уже показан
+        (это точнее «окна минус настройка»: в узком окне сайдбар может
+        оказаться свёрнут, и настройка тогда ничего не значит). Пока редактор
+        ещё не разложен, считаем от окна и настроенной ширины сайдбара.
+        """
+        if self.editor_box is None or self.sidebar_paned is None:
+            return
+        width = self.sidebar_paned.actual_editor_width()
+        if width <= 0:
+            window = self.window.get_width() if self.window is not None else 0
+            width = self.sidebar_paned.editor_width_for(
+                window,
+                self.settings.sidebar_width,
+                self.settings.sidebar_collapsed,
+            )
+        self.set_editor_margin(
+            editor_column_margins(
+                width, self.settings.editor_width, self.settings.editor_margins
+            )
+        )
+
+    def on_editor_allocated(self, width):
+        """Смена ширины редактора (ресайз окна, сайдбар)."""
+        self.set_editor_margin(editor_column_margins(
+            width, self.settings.editor_width, self.settings.editor_margins
+        ))
+
+    def set_editor_margin(self, margin):
+        if margin != self._editor_margin:
+            self._editor_margin = margin
+            self.editor_box.set_margin_start(margin)
+            self.editor_box.set_margin_end(margin)
+
+    def on_editor_allocated(self, width):
+        """Смена ширины редактора (ресайз окна, сайдбар)."""
+        self.set_editor_margin(editor_column_margins(
+            width, self.settings.editor_width, self.settings.editor_margins
+        ))
+
+    def apply_editor_margins(self):
+        if self.text_view is None or self.editor_box is None:
+            return
+        inner = 12 if self.settings.editor_margins else 0
+        outer = 8 if self.settings.editor_margins else 0
+        self.text_view.set_top_margin(inner)
+        self.text_view.set_bottom_margin(inner)
+        self.text_view.set_left_margin(inner)
+        self.text_view.set_right_margin(inner)
+        self.editor_box.set_margin_top(outer)
+        self.editor_box.set_margin_bottom(outer)
+        # Поля по бокам считаются от отступов: без пересчёта пресет ширины
+        # оставался бы посчитанным для старого режима отступов.
+        self.apply_editor_width()
+
+    def toast(self, text):
+        if self.toast_overlay is not None:
+            self.toast_overlay.add_toast(Adw.Toast.new(text))
+
+    # ------------------------------------------------------ line highlight
+
+    def apply_line_tag_color(self):
+        if self.line_tag is None:
+            return
+        self.line_tag.props.background_rgba = line_highlight_rgba(self.settings.theme)
+
+    def on_cursor_changed(self, buf, pspec):
+        self.update_line_highlight()
+
+    def update_line_highlight(self):
+        buf = self.buffer
+        if buf is None:
+            return
+        if (
+            not self.settings.highlight_current_line
+            or self.current is None
+            or self.loading
+        ):
+            self.clear_line_highlight()
+            return
+        it = buf.get_iter_at_mark(buf.get_insert())
+        start = it.copy()
+        start.set_line_offset(0)
+        end = it.copy()
+        if not end.ends_line():
+            end.forward_to_line_end()
+        if self._hl_active and self._hl_start_line == start.get_line():
+            return
+        self.clear_line_highlight()
+        buf.apply_tag(self.line_tag, start, end)
+        self._hl_active = True
+        self._hl_start_line = start.get_line()
+
+    def clear_line_highlight(self):
+        if not self._hl_active:
+            return
+        self._hl_active = False
+        if self.buffer is not None and self.line_tag is not None:
+            start = self.buffer.get_start_iter()
+            end = self.buffer.get_end_iter()
+            self.buffer.remove_tag(self.line_tag, start, end)
+
+    # ---------------------------------------------------------------- window
+
+    def build_window(self):
+        win = Adw.ApplicationWindow(
+            application=self,
+            title=info.APP_NAME,
+            default_width=1000,
+            default_height=640,
+        )
+        win.add_css_class(APP_CLASS_WINDOW)
+        win.connect("close-request", self.on_close_request)
+        win.connect("notify::fullscreened", self._update_window_shape)
+        win.connect("notify::maximized", self._update_window_shape)
+        self.window = win
+
+        self.title_label = Gtk.Label(label=info.APP_NAME, css_classes=["title-3"])
+
+        new_button = Gtk.Button(
+            icon_name="document-new-symbolic",
+            tooltip_text="Новая заметка (Ctrl+N)",
+            action_name="app.new-note",
+        )
+        self.delete_button = Gtk.Button(
+            icon_name="user-trash-symbolic",
+            tooltip_text="Удалить заметку",
+            action_name="app.delete-note",
+            sensitive=False,
+        )
+        export_button = Gtk.Button(
+            icon_name="document-print-symbolic",
+            tooltip_text="Экспорт в PDF (Ctrl+P)",
+            action_name="app.export-pdf",
+        )
+        prefs_button = Gtk.Button(
+            icon_name="preferences-system-symbolic",
+            tooltip_text="Настройки (Ctrl+,)",
+            action_name="app.preferences",
+        )
+        fullscreen_button = Gtk.Button(
+            icon_name="view-fullscreen-symbolic",
+            tooltip_text="На весь экран (F11)",
+        )
+        open_button = Gtk.MenuButton(
+            icon_name="document-open-symbolic",
+            tooltip_text="Открыть файл (Ctrl+O)",
+        )
+        open_menu = Gio.Menu()
+        open_menu.append("Открыть файл…", "app.open-file")
+        open_menu.append("Папка заметок", "app.open-notes-dir")
+        open_button.set_menu_model(open_menu)
+        fullscreen_button.connect(
+            "clicked", lambda *_: self.toggle_fullscreen()
+        )
+        self.fullscreen_button = fullscreen_button
+        win.connect(
+            "notify::fullscreened",
+            lambda w, p: self.fullscreen_button.set_icon_name(
+                "view-restore-symbolic"
+                if w.is_fullscreen()
+                else "view-fullscreen-symbolic"
+            ),
+        )
+
+        # Единственная кнопка сворачивания/разворачивания — слева в шапке окна.
+        self.collapse_button = Gtk.Button(
+            icon_name=self._collapse_icon(),
+            tooltip_text="Показать/скрыть список заметок",
+            action_name="app.toggle-sidebar",
+        )
+
+        # Шапка окна: слева кнопка сайдбара, затем название и кнопки справа.
+        self.header = Adw.HeaderBar()
+        self.header.props.show_back_button = False
+        # Кнопки управления окном — только здесь, справа. Слева libadwaita
+        # сам рисует «зеркальный» WindowControls (кружки как у кнопок окна),
+        # когда панель стоит справа — его убираем.
+        self.header.props.show_start_title_buttons = False
+        self.header.props.show_end_title_buttons = True
+        self.header.set_title_widget(self.title_label)
+        self.header.pack_start(self.collapse_button)
+        self.header.pack_end(prefs_button)
+        self.header.pack_end(open_button)
+        self.header.pack_end(export_button)
+        self.header.pack_end(fullscreen_button)
+        self.header.pack_end(self.delete_button)
+        self.header.pack_end(new_button)
+
+        self.sidebar_toolbar = self.build_sidebar()
+        self.content_area = self.build_content()
+
+        self.sidebar_paned = SidebarSplit(
+            animation_duration=self.settings.sidebar_animation_duration
+        )
+        self.sidebar_paned.set_sidebar_widget(self.sidebar_toolbar)
+        self.sidebar_paned.set_content_widget(self.content_area)
+        self.apply_sidebar_position()
+        self.apply_sidebar_width()
+
+        root = Adw.ToolbarView()
+        root.add_top_bar(self.header)
+        root.set_content(self.sidebar_paned.widget)
+
+        self.toast_overlay = Adw.ToastOverlay()
+        self.toast_overlay.set_child(root)
+        win.set_content(self.toast_overlay)
+
+        self.update_controls()
+        self.apply_editor_margins()
+        self.apply_line_tag_color()
+        self.apply_collapsed()
+
+    def build_sidebar(self):
+        self.selection = Gtk.MultiSelection(model=self.notes)
+        self.selection.connect("selection-changed", self.on_selection_changed)
+
+        factory = Gtk.SignalListItemFactory()
+        factory.connect("setup", self.on_item_setup)
+        factory.connect("bind", self.on_item_bind)
+        factory.connect("unbind", self.on_item_unbind)
+
+        list_view = Gtk.ListView(model=self.selection, factory=factory)
+
+        scrolled = Gtk.ScrolledWindow(
+            vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER
+        )
+        scrolled.set_margin_top(4)
+        scrolled.set_margin_start(4)
+        scrolled.set_margin_end(4)
+        scrolled.set_child(list_view)
+
+        empty_page = Adw.StatusPage(
+            icon_name="document-new-symbolic",
+            title="Пока пусто",
+            description="Создайте первую заметку кнопкой «+»",
+        )
+
+        self.sidebar_stack = Gtk.Stack(
+            transition_type=Gtk.StackTransitionType.CROSSFADE
+        )
+        self.sidebar_stack.add_named(scrolled, "list")
+        self.sidebar_stack.add_named(empty_page, "empty")
+
+        self.notes.connect("items-changed", self.on_store_changed)
+
+        sidebar_header = Adw.HeaderBar()
+        sidebar_header.props.show_back_button = False
+        # Управление окном и сворачивание — только в главной верхней панели.
+        sidebar_header.props.show_start_title_buttons = False
+        sidebar_header.props.show_end_title_buttons = False
+        title_button = Gtk.Button(css_classes=["flat"])
+        title_button.set_cursor_from_name("pointer")
+        title_button.set_tooltip_text("Закрыть открытую заметку")
+        title_button.set_child(
+            Gtk.Label(label=SIDEBAR_TITLE, css_classes=["title-3"])
+        )
+        title_button.connect("clicked", lambda *_: self.deselect_note())
+        sidebar_header.set_title_widget(title_button)
+
+        toolbar = Adw.ToolbarView()
+        toolbar.add_css_class(APP_CLASS_SIDEBAR)
+        toolbar.add_top_bar(sidebar_header)
+        toolbar.set_content(self.sidebar_stack)
+        return toolbar
+
+    def build_content(self):
+        self.buffer = Gtk.TextBuffer()
+        self.buffer.connect("changed", self.on_buffer_changed)
+
+        self.line_tag = self.buffer.create_tag("current-line-highlight")
+        self.buffer.connect("notify::cursor-position", self.on_cursor_changed)
+
+        self.text_view = Gtk.TextView(
+            buffer=self.buffer, wrap_mode=Gtk.WrapMode.WORD_CHAR
+        )
+        scroll_controller = Gtk.EventControllerScroll(
+            flags=Gtk.EventControllerScrollFlags.VERTICAL
+        )
+        scroll_controller.connect("scroll", self.on_text_scroll)
+        self.text_view.add_controller(scroll_controller)
+
+        scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        scrolled.set_child(self.text_view)
+
+        self.status_label = Gtk.Label(
+            xalign=1.0, css_classes=["dim-label", "caption"]
+        )
+        self.status_label.set_margin_top(2)
+        self.status_label.set_margin_bottom(4)
+        self.status_label.set_margin_end(8)
+
+        self.editor_box = EditorPane(on_width=self.on_editor_allocated)
+        self.editor_box.add_css_class(APP_CLASS_EDITOR)
+        self.editor_box.append(scrolled)
+        self.editor_box.append(self.status_label)
+
+        empty_page = Adw.StatusPage(
+            icon_name="document-new-symbolic",
+            title="Нет заметок",
+            description="Создайте новую заметку, чтобы начать писать",
+        )
+        new_button = Gtk.Button(
+            label="Создать заметку",
+            action_name="app.new-note",
+            halign=Gtk.Align.CENTER,
+            css_classes=["pill", "suggested-action"],
+        )
+        empty_page.set_child(new_button)
+
+        # Третье состояние: заметки есть, но ничего не открыто — пустой фон.
+        idle_page = Gtk.Box()
+        idle_page.add_css_class(APP_CLASS_IDLE)
+
+        self.stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
+        self.stack.add_named(empty_page, "empty")
+        self.stack.add_named(idle_page, "idle")
+        self.stack.add_named(self.editor_box, "editor")
+        self.stack.set_visible_child_name("empty")
+        return self.stack
+
+    # ------------------------------------------------------- preferences UI
+
+    def build_preferences_window(self):
+        page = Adw.PreferencesPage(
+            title="Общие", icon_name="preferences-system-symbolic"
+        )
+
+        # --- Внешний вид
+        group_looks = Adw.PreferencesGroup(title="Внешний вид")
+
+        theme_row = self._combo_row(
+            "theme",
+            "Цветовая тема",
+            "Перекрашивает всё приложение на лету",
+        )
+        theme_row.connect("notify::selected", self.on_choice_row_changed, "theme")
+        group_looks.add(theme_row)
+
+        self.font_list = list_fonts()
+        font_model = Gtk.StringList()
+        for name in self.font_list:
+            font_model.append(name)
+        self.font_dropdown = Gtk.DropDown(
+            model=font_model, enable_search=True, hexpand=True
+        )
+        try:
+            self.font_dropdown.set_selected(
+                self.font_list.index(self.settings.font_family)
+            )
+        except ValueError:
+            self.font_dropdown.set_selected(0)
+        self.font_dropdown.connect("notify::selected", self.on_font_row_changed)
+        font_row = Adw.ActionRow(
+            title="Шрифт", subtitle="Шрифт области редактирования"
+        )
+        font_row.add_suffix(self.font_dropdown)
+        font_row.set_activatable_widget(self.font_dropdown)
+        group_looks.add(font_row)
+
+        size_spin = self._spin("font_size")
+        size_row = Adw.ActionRow(
+            title="Размер шрифта",
+            subtitle=f"От {FONT_MIN} до {FONT_MAX} пунктов",
+        )
+        size_row.add_suffix(size_spin)
+        size_row.set_activatable_widget(size_spin)
+        group_looks.add(size_row)
+
+        # --- Макет
+        group_layout = Adw.PreferencesGroup(title="Макет")
+
+        sidebar_row = self._combo_row(
+            "sidebar_position",
+            "Расположение сайдбара",
+            "Список заметок относительно редактора",
+        )
+        sidebar_row.connect("notify::selected", self.on_choice_row_changed,
+                            "sidebar_position")
+        group_layout.add(sidebar_row)
+
+        sidebar_width_spin = self._spin("sidebar_width")
+        sidebar_width_row = Adw.ActionRow(
+            title="Ширина сайдбара",
+            subtitle="Ширина списка заметок",
+        )
+        sidebar_width_row.add_suffix(sidebar_width_spin)
+        sidebar_width_row.set_activatable_widget(sidebar_width_spin)
+        group_layout.add(sidebar_width_row)
+
+        toolbar_switch = Adw.SwitchRow(
+            title="Панель инструментов",
+            subtitle="Показывать верхнюю панель с кнопками",
+        )
+        toolbar_switch.set_active(self.settings.show_toolbar)
+        toolbar_switch.connect(
+            "notify::active", self.on_toolbar_switch_changed
+        )
+        group_layout.add(toolbar_switch)
+
+        toolbar_size_row = self._combo_row(
+            "toolbar_size",
+            "Размер панели",
+            "Толщина верхней панели инструментов",
+        )
+        toolbar_size_row.connect("notify::selected", self.on_choice_row_changed,
+                                 "toolbar_size")
+        group_layout.add(toolbar_size_row)
+
+        # --- Редактор
+        group_editor = Adw.PreferencesGroup(title="Редактор")
+
+        width_row = self._combo_row(
+            "editor_width",
+            "Ширина колонки текста",
+            "Доля ширины редактора, занятая текстом",
+        )
+        width_row.connect("notify::selected", self.on_choice_row_changed,
+                          "editor_width")
+        group_editor.add(width_row)
+
+        margins_switch = Adw.SwitchRow(
+            title="Отступы",
+            subtitle="Поля вокруг текста в редакторе",
+        )
+        margins_switch.set_active(self.settings.editor_margins)
+        margins_switch.connect(
+            "notify::active", self.on_margins_switch_changed
+        )
+        group_editor.add(margins_switch)
+
+        highlight_switch = Adw.SwitchRow(
+            title="Подсветка текущей строки",
+            subtitle="Выделять строку, где стоит курсор",
+        )
+        highlight_switch.set_active(self.settings.highlight_current_line)
+        highlight_switch.connect(
+            "notify::active", self.on_highlight_switch_changed
+        )
+        group_editor.add(highlight_switch)
+
+        # --- Приложение
+        group_app = Adw.PreferencesGroup(title="Приложение")
+
+        install_switch = Adw.SwitchRow(
+            title="Установить в GNOME",
+            subtitle="Пункт меню и команда graphiten",
+        )
+        install_switch.set_active(
+            self.install_action.get_state().get_boolean()
+        )
+        install_switch.set_sensitive(installer.available())
+        install_switch.set_subtitle(
+            "Пункт меню и команда graphiten"
+            if installer.available()
+            else "Доступно в версии, запущенной из папки проекта"
+        )
+        install_switch.connect(
+            "notify::active", self.on_install_switch_changed
+        )
+        group_app.add(install_switch)
+        self.install_switch = install_switch
+
+        browse_button = Gtk.Button(
+            label="Открыть папку заметок",
+            valign=Gtk.Align.CENTER,
+        )
+        browse_button.connect("clicked", self.on_open_notes_dir)
+        browse_row = Adw.ActionRow(
+            title="Папка заметок",
+            subtitle=info.notes_dir(),
+        )
+        browse_row.add_suffix(browse_button)
+        browse_row.set_activatable_widget(browse_button)
+        group_app.add(browse_row)
+
+        page.add(group_looks)
+        page.add(group_layout)
+        page.add(group_editor)
+        page.add(group_app)
+
+        # --- Расширенные возможности (Advanced)
+        group_advanced = Adw.PreferencesGroup(title="Расширенные возможности")
+        group_advanced.add_css_class(APP_CLASS_ADVANCED)
+
+        advanced_info = Adw.ActionRow(
+            title="Расширенные возможности",
+            subtitle="Настройки для опытных пользователей. Изменяйте на свой страх и риск."
+        )
+        advanced_info.add_css_class(APP_CLASS_ADVANCED_WARNING)
+        group_advanced.add(advanced_info)
+
+        # Длительность анимации сайдбара.
+        anim_duration_spin = self._spin("sidebar_animation_duration")
+        anim_duration_row = Adw.ActionRow(
+            title="Длительность анимации сайдбара",
+            subtitle=f"В миллисекундах ({ANIMATION_MIN}–{ANIMATION_MAX})",
+        )
+        anim_duration_row.add_suffix(anim_duration_spin)
+        anim_duration_row.set_activatable_widget(anim_duration_spin)
+        group_advanced.add(anim_duration_row)
+
+        # Detach settings window
+        detach_switch = Adw.SwitchRow(
+            title="Открепленное окно настроек",
+            subtitle="Открывать настройки в отдельном окне (можно перенести на другой рабочий стол)"
+        )
+        detach_switch.set_active(self.settings.detach_settings_window)
+        detach_switch.connect("notify::active", self.on_detach_settings_changed)
+        group_advanced.add(detach_switch)
+
+        page.add(group_advanced)
+
+        # Обычное окно приложения (не модальный диалог): можно разворачивать,
+        # менять размер; имеет собственную панель с кнопкой закрытия.
+        # Check if settings window should be detached
+        transient_for = None if self.settings.detach_settings_window else self.window
+        win = Adw.ApplicationWindow(
+            application=self,
+            transient_for=transient_for,
+            title="Настройки",
+            default_width=680,
+            default_height=640,
+        )
+        win.set_resizable(True)
+        win.set_modal(False)
+        win.add_css_class(APP_CLASS_PREFS_WINDOW)
+
+        win.connect("close-request", self.on_prefs_close)
+        win.connect("notify::fullscreened", self._update_window_shape)
+        win.connect("notify::maximized", self._update_window_shape)
+        self.prefs_window = win
+
+        reset_button = Gtk.Button(
+            icon_name="edit-undo-symbolic",
+            tooltip_text="Сбросить настройки по умолчанию",
+            visible=False,  # В GNOME действие «сбросить» убрано из шапки.
+        )
+        reset_button.connect("clicked", self.on_reset_settings)
+
+        fullscreen_button = Gtk.Button(
+            icon_name="view-fullscreen-symbolic",
+            tooltip_text="На весь экран (F11)",
+        )
+
+        def toggle_fullscreen(*_args):
+            if win.is_fullscreen():
+                win.unfullscreen()
+            else:
+                win.fullscreen()
+
+        def on_fullscreened(widget, _pspec):
+            fullscreen_button.set_icon_name(
+                "view-restore-symbolic"
+                if widget.is_fullscreen()
+                else "view-fullscreen-symbolic"
+            )
+
+        fullscreen_button.connect("clicked", toggle_fullscreen)
+        win.connect("notify::fullscreened", on_fullscreened)
+
+        header = Adw.HeaderBar()
+        # Без «мёртвой» кнопки назад (тот же случай, что и в главном окне).
+        header.props.show_back_button = False
+        header.set_title_widget(
+            Gtk.Label(label="Настройки", css_classes=["title-3"])
+        )
+        header.pack_start(reset_button)
+        header.pack_end(fullscreen_button)
+
+        scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        scrolled.set_child(page)
+
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(header)
+        toolbar.set_content(scrolled)
+        win.set_content(toolbar)
+
+        # Esc и F11 как обычные окна приложения
+        key_controller = Gtk.EventControllerKey()
+        key_controller.connect("key-pressed", self.on_prefs_key_pressed)
+        win.add_controller(key_controller)
+        self.prefs_reset_button = reset_button
+
+    # --------------------------------------------------- виджеты настроек
+
+    def _combo_row(self, field, title, subtitle):
+        """ComboRow из таблицы выборов: подписи/идентификаторы в одном месте."""
+        options = choices_for(field)
+        model = Gtk.StringList()
+        for _ident, label in options:
+            model.append(label)
+        row = Adw.ComboRow(title=title, subtitle=subtitle, model=model)
+        ids = [ident for ident, _label in options]
+        current = getattr(self.settings, field)
+        row.set_selected(ids.index(current) if current in ids else 0)
+        return row
+
+    def _spin(self, field):
+        """SpinButton в границах поля из общей таблицы настроек."""
+        spec = spec_for(field)
+        low, high = spec["range"]
+        step = spec.get("step", 1)
+        spin = Gtk.SpinButton.new_with_range(low, high, step)
+        spin.set_value(getattr(self.settings, field))
+        spin.set_numeric(True)
+        spin.set_width_chars(4)
+        spin.connect("value-changed", self.on_spin_changed, field)
+        return spin
+
+    def on_choice_row_changed(self, row, _pspec, field):
+        options = choices_for(field)
+        index = row.get_selected()
+        if 0 <= index < len(options):
+            self.set_setting(field, options[index][0])
+
+    def on_spin_changed(self, spin, field):
+        self.set_setting(field, int(spin.get_value()))
+
+    def on_font_row_changed(self, dropdown, pspec):
+        index = dropdown.get_selected()
+        if 0 <= index < len(self.font_list):
+            self.set_setting("font_family", self.font_list[index])
+
+    def on_toolbar_switch_changed(self, row, _pspec):
+        self.set_setting("show_toolbar", bool(row.get_active()))
+
+    def on_margins_switch_changed(self, row, _pspec):
+        self.set_setting("editor_margins", bool(row.get_active()))
+
+    def on_highlight_switch_changed(self, row, _pspec):
+        self.set_setting("highlight_current_line", bool(row.get_active()))
+
+    def on_install_switch_changed(self, row, _pspec):
+        if getattr(self, "_install_guard", False):
+            return
+        want = bool(row.get_active())
+        if want == self.install_action.get_state().get_boolean():
+            return
+        ok, message = (
+            installer.install() if want else installer.uninstall()
+        )
+        if ok:
+            self.install_action.set_state(GLib.Variant.new_boolean(want))
+        else:
+            # Откат переключателя: флаг удержания, без поиска обработчика.
+            self._install_guard = True
+            row.set_active(not want)
+            self._install_guard = False
+        self.toast(message if ok else f"Ошибка: {message}")
+
+    def on_open_notes_dir(self, *_args):
+        try:
+            Gio.AppInfo.launch_default_for_uri(
+                GLib.filename_to_uri(info.notes_dir(), None), None
+            )
+        except GLib.Error as exc:
+            self.toast(f"Не удалось открыть папку: {exc.message}")
+
+    def open_file_external(self, file_path):
+        """Open a file with the default application."""
+        try:
+            Gio.AppInfo.launch_default_for_uri(
+                GLib.filename_to_uri(file_path, None), None
+            )
+        except GLib.Error as exc:
+            self.toast(f"Не удалось открыть файл: {exc.message}")
+
+    def open_file_in_viewer(self, file_path):
+        """Открыть файл: текст/код — во встроенном просмотрщике, остальное —
+        системным приложением."""
+        # Модальный просмотрщик забирает фокус у редактора: сохраняем заметку
+        # до открытия, чтобы правки не ждали таймера автосохранения.
+        self.save_current()
+        ext = os.path.splitext(file_path)[1].lower()
+        if ext in TEXT_VIEWER_EXTS:
+            self.open_text_file_viewer(file_path)
+        else:
+            self.open_file_external(file_path)
+
+    def open_text_file_viewer(self, file_path):
+        """Только чтение, с базовой разметкой Markdown и моноширинным шрифтом
+        для кода."""
+        try:
+            with open(file_path, "r", encoding="utf-8") as fh:
+                content = fh.read()
+        except (OSError, UnicodeDecodeError) as exc:
+            self.toast(f"Не удалось открыть файл: {exc}")
+            return
+
+        dialog = Adw.Dialog(content_width=900, content_height=700)
+        self.viewer_dialog = dialog
+
+        header_bar = Adw.HeaderBar()
+        header_bar.props.show_start_title_buttons = False
+        header_bar.props.show_end_title_buttons = False
+        header_bar.set_title_widget(
+            Gtk.Label(
+                label=os.path.basename(file_path),
+                css_classes=["title-3"],
+                ellipsize=Pango.EllipsizeMode.MIDDLE,
+            )
+        )
+        close_button = Gtk.Button(label="Закрыть", css_classes=["flat"])
+        close_button.connect("clicked", lambda *_: dialog.close())
+        header_bar.pack_end(close_button)
+
+        text_view = Gtk.TextView(editable=False, cursor_visible=False)
+        text_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        text_view.add_css_class(APP_CLASS_REFERENCE)
+        for edge in ("left", "right"):
+            getattr(text_view, f"set_{edge}_margin")(24)
+        text_view.set_top_margin(16)
+        text_view.set_bottom_margin(16)
+
+        ext = os.path.splitext(file_path)[1].lower()
+        if ext in MONOSPACE_EXTS:
+            # GTK4: override_font() удалён; отдельный класс с моноширинным шрифтом.
+            text_view.add_css_class(APP_CLASS_MONO)
+
+        buffer = text_view.get_buffer()
+        if ext == ".md":
+            self._apply_markdown_tags(buffer, content)
+        else:
+            buffer.set_text(content)
+
+        scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        scrolled.set_child(text_view)
+
+        toolbar = Adw.ToolbarView()
+        toolbar.add_top_bar(header_bar)
+        toolbar.set_content(scrolled)
+        dialog.set_child(toolbar)
+        dialog.present(self.window)
+
+    def _apply_markdown_tags(self, buffer, text):
+        """Базовая разметка Markdown тегами текстового буфера.
+
+        Смещения считаются только через `get_iter_at_offset`, без смешивания
+        «номер строки» и «смещение в строке» — это основная ловушка здесь.
+        """
+        buffer.set_text(text)
+        tags = {
+            "bold": buffer.create_tag("md-bold", weight=Pango.Weight.BOLD),
+            "italic": buffer.create_tag("md-italic", style=Pango.Style.ITALIC),
+            "code": buffer.create_tag("md-code", family="Monospace"),
+            "h1": buffer.create_tag("md-h1", scale=1.5, weight=Pango.Weight.BOLD),
+            "h2": buffer.create_tag("md-h2", scale=1.3, weight=Pango.Weight.BOLD),
+            "h3": buffer.create_tag("md-h3", scale=1.1, weight=Pango.Weight.BOLD),
+            "link": buffer.create_tag("md-link", underline=Pango.Underline.SINGLE),
+            "quote": buffer.create_tag("md-quote", style=Pango.Style.ITALIC),
+        }
+        patterns = (
+            ("h1", r"^# (.+)$", re.MULTILINE),
+            ("h2", r"^## (.+)$", re.MULTILINE),
+            ("h3", r"^### (.+)$", re.MULTILINE),
+            ("quote", r"^> (.+)$", re.MULTILINE),
+            ("code", r"`([^`\n]+)`", 0),
+            ("bold", r"\*\*(.+?)\*\*", 0),
+            ("link", r"\[[^\]]*\]\(([^)]+)\)", 0),
+            ("italic", r"(?<!\*)\*([^*\n]+)\*(?!\*)", 0),
+        )
+        for tag_name, pattern, flags in patterns:
+            tag = tags[tag_name]
+            for match in re.finditer(pattern, text, flags):
+                start = buffer.get_iter_at_offset(match.start(1))
+                end = buffer.get_iter_at_offset(match.end(1))
+                buffer.apply_tag(tag, start, end)
+
+    def on_prefs_key_pressed(self, controller, keyval, keycode, state):
+        window = controller.get_widget()
+        if keyval == Gdk.KEY_Escape:
+            if window is not None:
+                window.close()
+            return True
+        if keyval == Gdk.KEY_F11:
+            self.toggle_prefs_fullscreen(window)
+            return True
+        if keyval in (Gdk.KEY_q, Gdk.KEY_Q) and state & Gdk.ModifierType.CONTROL_MASK:
+            # Ctrl+Q в окне настроек закрывает именно его, а не приложение:
+            # иначе «закрыть настройки» выходило из Graphiten вместе с ним.
+            if window is not None:
+                window.close()
+            return True
+        return False
+
+    def _update_window_shape(self, window, _pspec=None):
+        """Скругления углов в зависимости от состояния окна.
+
+        Классы: `is-fullscreen` — наш, CSS в themes.py; `maximized` и
+        `tiled` ставит сам GTK4, отдельные классы для них не нужны.
+        """
+        if window.is_fullscreen():
+            window.add_css_class(APP_CLASS_FULLSCREEN)
+        else:
+            window.remove_css_class(APP_CLASS_FULLSCREEN)
+
+    def toggle_prefs_fullscreen(self, win=None):
+        win = win or self.prefs_window
+        if win is None:
+            return
+        if win.is_fullscreen():
+            win.unfullscreen()
+        else:
+            win.fullscreen()
+
+    def on_reset_settings(self, *_args):
+        for field, value in DEFAULTS.items():
+            setattr(self.settings, field, value)
+        self.settings.save()
+        # Окно настроек не пересоздаём: закрываем и предлагаем открыть заново.
+        # Виджеты берут значения из той же таблицы, поэтому после успешного
+        # сброса всё встанет на места.
+        win = self.prefs_window
+        self.prefs_window = None
+        if win is not None:
+            win.close()
+        self.toast("Настройки сброшены")
+
+    def on_prefs_close(self, window):
+        # В GTK4 окно после закрытия уничтожается: ссылку нужно забыть,
+        # иначе следующее Ctrl+, откроет мёртвое окно (или ничего не покажет)
+        # и GTK предупредит «window is shown after it has been destroyed».
+        self.prefs_window = None
+        self.prefs_reset_button = None
+        return False
+
+    # ------------------------------------------------------------ list items
+
+    def on_item_setup(self, factory, item):
+        item.set_child(NoteRow(self.show_note_menu))
+
+    def on_item_bind(self, factory, item):
+        row = item.get_child()
+        note = item.get_item()
+        if row is not None and note is not None:
+            row.bind(note)
+
+    def on_item_unbind(self, factory, item):
+        row = item.get_child()
+        if row is not None:
+            row.unbind()
+
+    def on_store_changed(self, store, position, removed, added):
+        name = "list" if store.get_n_items() > 0 else "empty"
+        self.sidebar_stack.set_visible_child_name(name)
+        if store.get_n_items() == 0:
+            self.switch_to(None)
+        elif self.current is None and added > 0:
+            self.ensure_note_open()
+
+    # ------------------------------------------------------------ note menu
+    #
+    # Меню — обычные кнопки в Gtk.Popover, обработчик один. В C это
+    # Gtk.PopoverMenu с GAction «note.rename/info/delete», где идентификатор
+    # заметки приходит аргументом действия, а не хранится в поле `_menu_note`.
+
+    MENU_ACTIONS = (
+        ("Переименовать", "_menu_rename"),
+        ("Сведения", "_menu_info"),
+        ("Удалить", "_menu_delete"),
+    )
+
+    def _build_note_menu(self):
+        popover = Gtk.Popover()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        for edge in ("top", "bottom", "start", "end"):
+            getattr(box, f"set_margin_{edge}")(6)
+        for label, action_name in self.MENU_ACTIONS:
+            button = Gtk.Button(label=label, css_classes=["flat"])
+            button.set_halign(Gtk.Align.FILL)
+            button.connect("clicked", self._on_note_menu_action, action_name)
+            box.append(button)
+        popover.set_child(box)
+        popover.connect("closed", self._on_note_menu_closed)
+        return popover
+
+    def show_note_menu(self, button, note):
+        if self.note_menu is None:
+            self.note_menu = self._build_note_menu()
+        self._menu_note = note
+        self.note_menu.set_parent(button)
+        self.note_menu.popup()
+
+    def _on_note_menu_action(self, _button, action_name):
+        self.note_menu.popdown()
+        getattr(self, action_name)()
+
+    def _on_note_menu_closed(self, popover):
+        if popover.get_parent() is not None:
+            popover.unparent()
+
+    def _menu_rename(self):
+        note = self._menu_note
+        if note is None:
+            return
+        position = self.find_note(note)
+        if position is not None:
+            self._open_note(position)
+
+        dialog = Adw.Dialog(content_width=460)
+        self.rename_dialog = dialog
+
+        header = Adw.HeaderBar()
+        header.props.show_back_button = False
+        header.props.show_start_title_buttons = False
+        header.props.show_end_title_buttons = False
+        header.set_title_widget(
+            Gtk.Label(label="Переименовать", css_classes=["title-3"])
+        )
+        cancel_button = Gtk.Button(label="Отмена", css_classes=["flat"])
+        cancel_button.connect("clicked", lambda *_: dialog.close())
+        save_button = Gtk.Button(label="Сохранить")
+        save_button.add_css_class("suggested-action")
+        save_button.add_css_class(APP_CLASS_DIALOG_SAVE)
+        for button in (cancel_button, save_button):
+            button.set_valign(Gtk.Align.CENTER)
+            button.set_size_request(DIALOG_BUTTON_WIDTH, DIALOG_BUTTON_HEIGHT)
+            button.add_css_class(APP_CLASS_DIALOG_FIXED)
+            button.add_css_class(APP_CLASS_DIALOG_ANIMATED)
+        header.pack_start(cancel_button)
+        header.pack_end(save_button)
+
+        toolbar = Adw.ToolbarView()
+        toolbar.add_css_class(APP_CLASS_DIALOG_ROOT)
+        toolbar.add_top_bar(header)
+
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        content.add_css_class(APP_CLASS_DIALOG_CONTENT)
+        content.set_margin_top(20)
+        content.set_margin_bottom(20)
+        content.set_margin_start(18)
+        content.set_margin_end(18)
+
+        caption = Gtk.Label(
+            label="Название заметки",
+            xalign=0,
+            css_classes=["heading", "dialog-caption"],
+        )
+        entry = Gtk.Entry(text=note.title, activates_default=True)
+        entry.add_css_class(APP_CLASS_DIALOG_ENTRY)
+        entry.set_margin_top(10)
+        content.append(caption)
+        content.append(entry)
+        toolbar.set_content(content)
+        dialog.set_child(toolbar)
+
+        def on_rename(*_args):
+            title = entry.get_text().strip()
+            if title:
+                self.rename_note(note, title)
+            dialog.close()
+
+        save_button.connect("clicked", on_rename)
+        entry.connect("activate", on_rename)
+        dialog.present(self.window)
+        entry.grab_focus()
+
+    def rename_note(self, note, title):
+        """Переименование меняет первую непустую строку заметки (её и
+        показывает список), а не имя файла: файл — внутренний идентификатор."""
+        if note.text.strip():
+            lines = note.text.split("\n")
+            for index, line in enumerate(lines):
+                if line.strip():
+                    lines[index] = title
+                    break
+            note.text = "\n".join(lines)
+        else:
+            note.text = title
+        note.modified = True
+        if note is self.current:
+            self.loading = True
+            # Курсор и выделение сохраняются: переименование не должно
+            # отбрасывать пользователя в начало текста.
+            mark = self.buffer.get_mark("rename-position")
+            if mark is None:
+                self.buffer.create_mark("rename-position", self.buffer.get_insert(), True)
+            start = self.buffer.get_start_iter()
+            end = self.buffer.get_end_iter()
+            self.buffer.delete(start, end)
+            self.buffer.insert(start, note.text)
+            self.buffer.place_cursor(self.buffer.get_mark("rename-position"))
+            self.loading = False
+            # Без отметки правки: текст уже совпадает с note.text.
+            note.modified = False
+        self.save_note(note)
+        self.update_status()
+        self.toast("Заметка переименована")
+
+    def _menu_info(self):
+        note = self._menu_note
+        if note is None:
+            return
+        path = os.path.join(info.notes_dir(), note.filename)
+        lines, words, chars = self._counts(note.text)
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 0
+        kind = "Markdown (.md)" if note.filename.endswith(".md") else "Текст (.txt)"
+        info_text = (
+            f"Тип текста: {kind}\n"
+            f"Строк: {lines}\n"
+            f"Слов: {words}\n"
+            f"Символов: {chars}\n"
+            f"Размер: {size} байт\n"
+            f"Файл: {note.filename}"
+        )
+        dialog = Adw.AlertDialog(heading="Сведения о заметке", body=info_text)
+        dialog.add_response("close", "Закрыть")
+        dialog.set_default_response("close")
+        dialog.present(self.window)
+        self.info_dialog = dialog
+
+    def _menu_delete(self):
+        note = self._menu_note
+        if note is None:
+            return
+        position = self.find_note(note)
+        if position is None:
+            return
+        if not self.selection.is_selected(position):
+            self.selection.unselect_all()
+            self.selection.select_item(position, True)
+        self.switch_to(note)
+        self.delete_note(note)
+
+    # ---------------------------------------------------------- note routing
+
+    def on_selection_changed(self, model, position, n_items):
+        self.save_current()
+        self.switch_to(self._selected_item())
+
+    def _open_note(self, position):
+        """Открыть заметку по позиции: выделить строку и показать её.
+
+        Выделение и редактор синхронизируются здесь же, потому что выбор
+        «той же» строки не шлёт selection-changed и редактор иначе остался бы
+        пустым (баг с единственной заметкой).
+        """
+        note = self.notes.get_item(position)
+        if note is None:
+            return
+        if not self.selection.is_selected(position):
+            self.selection.unselect_all()
+            self.selection.select_item(position, True)
+        self.switch_to(note)
+
+    def _selected_position(self):
+        bitset = self.selection.get_selection()
+        if bitset.is_empty():
+            return Gtk.INVALID_LIST_POSITION
+        return bitset.get_minimum()
+
+    def _selected_item(self):
+        position = self._selected_position()
+        if position == Gtk.INVALID_LIST_POSITION:
+            return None
+        return self.notes.get_item(position)
+
+    def deselect_note(self):
+        """Закрыть открытую заметку: сохранить и сбросить выбор в списке."""
+        self.save_current()
+        self.selection.unselect_all()
+        if self.current is not None:
+            self.switch_to(None)
+
+    def ensure_note_open(self):
+        """Единый источник истины: при наличии заметок одна из них открыта."""
+        if self.notes.get_n_items() == 0:
+            self.switch_to(None)
+            return
+        note = self._find_note_by_filename(self.settings.last_note)
+        if note is None:
+            note = self.notes.get_item(0)
+        position = self.find_note(note)
+        self._open_note(position)
+
+    def _find_note_by_filename(self, filename):
+        for i in range(self.notes.get_n_items()):
+            note = self.notes.get_item(i)
+            if note.filename == filename:
+                return note
+        return None
+
+    def switch_to(self, note):
+        self.current = note
+        if note is not None and self.settings.last_note != note.filename:
+            # Пишем сразу: настройки не должны отставать от состояния окна.
+            self.settings.last_note = note.filename
+            self.settings.save()
+        self._hl_active = False
+        self._hl_start_line = -1
+        self.loading = True
+        self.buffer.set_text(note.text if note else "")
+        self.loading = False
+        if note is not None:
+            self.stack.set_visible_child_name("editor")
+            self.delete_button.set_sensitive(True)
+        else:
+            self.delete_button.set_sensitive(False)
+            # Пустое состояние — только при нуле заметок; иначе — пустой фон.
+            if self.notes.get_n_items() == 0:
+                self.stack.set_visible_child_name("empty")
+            else:
+                self.stack.set_visible_child_name("idle")
+        self.update_status()
+        self.update_line_highlight()
+
+    @staticmethod
+    def _counts(text):
+        """(строки, слова, символы) — одна реализация и для строки статуса,
+        и для окна «Сведения о заметке»."""
+        text = text or ""
+        return (
+            text.count("\n") + 1 if text else 0,
+            len(text.split()),
+            len(text),
+        )
+
+    def update_status(self):
+        if self.status_label is None:
+            return
+        if self.current is None:
+            self.status_label.set_text("")
+            return
+        lines, words, chars = self._counts(self.current.text)
+        self.status_label.set_text(
+            f"Строк: {lines} · Слов: {words} · Символов: {chars}"
+        )
+
+    def save_current(self):
+        note = self.current
+        if note is None or not note.modified:
+            return
+        self.save_note(note)
+
+    def _write_file(self, path, text):
+        try:
+            with open(path, "w", encoding="utf-8") as fh:
+                fh.write(text)
+            return True
+        except OSError as exc:
+            print(f"Не удалось сохранить {path}: {exc}", file=sys.stderr)
+            return False
+
+    def save_note(self, note):
+        """Одна точка записи заметки. Строка списка обновляется сама:
+        NoteRow связан с сигналами notify::title/notify::snippet."""
+        if not self._write_file(os.path.join(info.notes_dir(), note.filename), note.text):
+            return False
+        note.title = derive_title(note.text)
+        note.snippet = derive_snippet(note.text)
+        note.modified = False
+        return True
+
+    def on_buffer_changed(self, buf):
+        if self.loading or self.current is None:
+            return
+        text = buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True)
+        self.current.text = text
+        self.current.modified = True
+        self.last_edit = time.monotonic()
+        self.update_status()
+
+    # ---------------------------------------------------------------- print
+
+    def on_begin_print(self, operation, context, note):
+        """Раскладка текста на страницы по фактическим номерам строк.
+
+        В `begin-print` запоминаем только НОМЕРА строк (они не меняются), а
+        сам лейаут пересоздаём в `draw-page`: печать освобождает лейаут
+        между вызовами, и сохранённые PangoLayoutLine указывали бы на
+        освобождённую память.
+        """
+        text = note.text or " "
+        layout = context.create_pango_layout()
+        description = Pango.FontDescription.from_string(
+            f"{self.settings.font_family} {self.settings.font_size}"
+        )
+        layout.set_font_description(description)
+        layout.set_text(text)
+        layout.set_width(
+            int((context.get_width() - 2 * info.PRINT_MARGIN) * Pango.SCALE)
+        )
+        usable = context.get_height() - 2 * info.PRINT_MARGIN
+        fallback = max(10, int(self.settings.font_size * 1.4))
+
+        pages = []
+        current = []
+        used = 0
+        for index, line in enumerate(layout.get_lines_readonly()):
+            _, logical = line.get_pixel_extents()
+            height = max(logical.height, fallback)
+            if current and used + height > usable:
+                pages.append(current)
+                current = []
+                used = 0
+            current.append(index)
+            used += height
+        if current or not pages:
+            pages.append(current)
+
+        self.print_pages = pages
+        self.print_line_height = fallback
+        self.print_font = description.copy()
+        self.print_text = text
+        self.print_width = layout.get_width() / Pango.SCALE
+        operation.set_n_pages(len(pages))
+
+    def on_draw_page(self, operation, context, page_nr, note):
+        if page_nr >= len(self.print_pages) or self.print_text is None:
+            return
+        cr = context.get_cairo_context()
+        # Печать всегда на белом листе: фон бумаги и чёрный текст не зависят
+        # от текущей темы.
+        cr.set_source_rgb(*info.PRINT_BG)
+        cr.rectangle(0, 0, context.get_width(), context.get_height())
+        cr.fill()
+        cr.set_source_rgb(*info.PRINT_FG)
+
+        layout = context.create_pango_layout()
+        layout.set_font_description(self.print_font)
+        layout.set_text(self.print_text)
+        layout.set_width(int(self.print_width * Pango.SCALE))
+        lines = layout.get_lines_readonly()
+        y = info.PRINT_MARGIN
+        for index in self.print_pages[page_nr]:
+            if index >= len(lines):
+                break
+            line = lines[index]
+            cr.move_to(info.PRINT_MARGIN, y)
+            PangoCairo.show_layout_line(cr, line)
+            _, logical = line.get_pixel_extents()
+            y += max(logical.height, self.print_line_height)
+
+    # ---------------------------------------------------------------- helpers
+
+    def find_note(self, note):
+        for i in range(self.notes.get_n_items()):
+            if self.notes.get_item(i) is note:
+                return i
+        return None
+
+    def load_notes(self):
+        directory = info.notes_dir()
+        os.makedirs(directory, exist_ok=True)
+        entries = []
+        try:
+            names = os.listdir(directory)
+        except OSError as exc:
+            print(f"Не удалось прочитать папку заметок: {exc}", file=sys.stderr)
+            names = []
+        for fname in names:
+            if not fname.lower().endswith((".md", ".txt")):
+                continue
+            path = os.path.join(directory, fname)
+            if not os.path.isfile(path):
+                continue
+            try:
+                with open(path, "r", encoding="utf-8") as fh:
+                    text = fh.read()
+                modified = os.path.getmtime(path)
+            except OSError:
+                continue
+            entries.append((modified, fname, text))
+        entries.sort(key=lambda entry: entry[0], reverse=True)
+        seen = set()
+        for _modified, fname, text in entries:
+            # Одинаковые имена с разным регистром на регистронезависимых ФС.
+            key = fname.lower()
+            if key in seen:
+                continue
+            seen.add(key)
+            self.notes.append(Note(fname, text))
+
+
+def main():
+    app = NotesApplication()
+    return app.run(sys.argv)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,55 @@
+#!/bin/sh
+set -e
+
+update_caches() {
+    if command -v update-desktop-database >/dev/null 2>&1; then
+        update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+    fi
+    if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+        gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+    elif command -v gtk4-update-icon-cache >/dev/null 2>&1; then
+        gtk4-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+    fi
+}
+
+# При установке через sudo/dpkg определяем реального пользователя и кладём
+# ярлык на его рабочий стол. Если пользователя определить нельзя (установка
+# через GNOME Software), ярлык предложит создать сам Graphiten при первом
+# запуске (см. main.py).
+create_desktop_shortcut() {
+    real_user="${SUDO_USER:-}"
+    if [ -z "$real_user" ]; then
+        real_user="$(logname 2>/dev/null || true)"
+    fi
+    if [ -z "$real_user" ] || [ "$real_user" = "root" ]; then
+        return 0
+    fi
+
+    real_home="$(getent passwd "$real_user" 2>/dev/null | cut -d: -f6)"
+    [ -n "$real_home" ] || return 0
+
+    desktop_dir=""
+    for d in "$real_home/Desktop" "$real_home/Рабочий стол"; do
+        if [ -d "$d" ]; then
+            desktop_dir="$d"
+            break
+        fi
+    done
+    [ -n "$desktop_dir" ] || return 0
+
+    dest="$desktop_dir/io.mogged.notes.desktop"
+    [ -e "$dest" ] && return 0
+
+    cp /usr/share/applications/io.mogged.notes.desktop "$dest" 2>/dev/null || return 0
+    chmod 755 "$dest" 2>/dev/null || true
+    chown "$real_user":"$real_user" "$dest" 2>/dev/null || true
+}
+
+case "$1" in
+    configure)
+        update_caches
+        create_desktop_shortcut
+        ;;
+esac
+
+exit 0

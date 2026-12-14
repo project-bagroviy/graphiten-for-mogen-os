@@ -1,0 +1,156 @@
+GRAPHITEN 1.2.3 — КАРТА ПРОЕКТА
+================================
+
+Платформа: Debian / GNOME (Wayland, X11)
+Стек: Python 3.13, GTK 4.18, Libadwaita 1.7, PyGObject
+
+
+1. ЧТО ЭТО И ЗАЧЕМ
+------------------
+Graphiten — минималистичный настраиваемый редактор заметок в стиле GNOME.
+
+Зачем нужен:
+  - Быстрые заметки без трения: Ctrl+N и можно писать, сохранение само.
+  - Локальные данные: обычные .md файлы в ~/.local/share/mogged_notes/,
+    без облака и аккаунтов, их можно открыть любым редактором.
+  - Настройка вида: 10 тем, системные шрифты и размер, ширина и сторона
+    сайдбара, толщина верхней панели, подсветка текущей строки.
+  - Чтение документов: .md с разметкой, .txt, .sh, .pdf (системным просмотрщиком).
+  - Экспорт заметки в PDF.
+
+Чего НЕ делает: облака, аккаунтов, телеметрии, плагинов, баз данных.
+
+
+2. СТРУКТУРА ПАПКИ ПРОЕКТА
+--------------------------
+Документы/Graphiten/
+  Graphiten                     готовый исполняемый файл (./Graphiten)
+  graphiten_1.2.3_all.deb       пакет для установки в систему
+  run.sh                        запуск из исходников
+  install.sh                    установка в ~/.local (bin + ярлык + иконка + код)
+  io.mogged.notes.desktop       ЕДИНСТВЕННЫЙ ярлык меню приложений
+  src/
+    info.py                     идентичность, пути, пределы, печать
+    settings.py                 таблица настроек SETTING_SPECS + JSON
+    themes.py                   палитры тем + генератор CSS
+    installer.py                установка/удаление в ~/.local
+    main.py                     приложение: окно, сайдбар, редактор, настройки
+  build/
+    build_single.py             склейка src/*.py в один файл
+    deb_build/
+      build_deb.sh              сборка .deb
+      control                   метаданные пакета
+      postinst                  после установки: кэши, ярлык на рабочем столе
+      prerm                     перед удалением: убрать ярлык
+      graphiten                 обёртка /usr/bin/graphiten
+      io.mogged.notes.desktop   ярлык для пакета
+      io.mogged.notes.svg       иконка
+  docs/
+    PROJECT_MAP.txt             этот файл
+    PROJECT_MAP.md              то же в Markdown
+    CHANGELOG.md                история версий
+
+
+2.1. ОТКУДА ВЗЯЛАСЬ ЭТА ПАПКА
+-----------------------------
+Раньше исходники жили в /home/pioner/crc_dsh/notes_app/, а готовые файлы
+лежали в ~/Документы/Graphiten/. Теперь все только здесь:
+  исходники -> src/, сборка -> build/, документация -> docs/
+Старая папка ~/crc_dsh удалена, копий в ~/Загрузки больше нет.
+
+
+3. ГДЕ ХРАНЯТСЯ ДАННЫЕ ПОЛЬЗОВАТЕЛЯ (вне папки проекта)
+-------------------------------------------------------
+~/.local/share/mogged_notes/            заметки (.md, .txt)
+~/.config/mogged_notes/settings.json    настройки
+~/.cache/graphiten_notes/               резервная копия заметок при каждом запуске
+~/.local/bin/graphiten                  команда запуска (после install.sh)
+~/.local/share/applications/io.mogged.notes.desktop   ярлык локальной установки
+/usr/share/mogged-notes/                код системной установки (deb)
+
+
+4. ЧТО ЗА ФАЙЛЫ И ФУНКЦИИ
+-------------------------
+Принцип: всё, что можно описать данными, описано таблицей констант
+в одном месте (SETTING_SPECS, CHOICES, THEMES, TOOLBAR_SIZES, info.py),
+и код/виджеты/CSS берут значения оттуда. Это и меньше дублирования,
+и прямой путь к будущему порту на чистый C, где таблицы становятся
+const-массивами структур.
+
+src/info.py — идентичность и пути
+  APP_ID, APP_NAME, APP_VERSION, APP_DESKTOP_NAME
+  notes_dir()/settings_path()/backup_dir()/shortcut_marker() — через XDG
+  MAX_TITLE, MAX_SNIPPET, AUTOSAVE_SECONDS, PRINT_*
+  FONT_MIN/MAX, SIDEBAR_MIN/MAX, ANIMATION_MIN/MAX, MONO_FONT
+
+src/main.py — основной код
+  NotesApplication(Adw.Application)
+    build_window()        главное окно: HeaderBar, SidebarPaned, ToastOverlay
+    build_sidebar()       список заметок (ListView + MultiSelection), меню «⋯»
+    build_content()       3 состояния: editor / idle / empty, TextView, статус
+    build_preferences_window()  окно настроек: виджеты из SETTING_SPECS
+    NoteRow               строка списка заметок (связь с сигналами Note)
+    Note                  модель заметки (filename, title, snippet, modified)
+    derive_title()        заголовок = 1-я строка, до 37 символов
+    derive_snippet()      превью = 2-я строка, до 60 символов
+    switch_to/_open_note/ensure_note_open/deselect_note  логика выбора
+    save_current/save_note        запись файла (единственная точка _write_file)
+    on_autosave_timer()   автосохранение через 5 с после правки
+    on_close_request()    сохранить и настройки и заметку при закрытии
+    open_text_file_viewer()  просмотр .md/.txt/.кода (Ctrl+O, файл из argv)
+    on_export_pdf()       экспорт в PDF (Gtk.PrintOperation)
+    _backup_notes()       копия заметок в ~/.cache/graphiten_notes
+    _update_window_shape()  класс is-fullscreen для скруглений окна
+
+src/settings.py
+  SETTING_SPECS         одна таблица: field, prop, type, default,
+                        range/choices, step — свойства, дефолты, валидация,
+                        диапазоны спин-кнопок
+  CHOICES               варианты ComboRow (тема — из THEMES)
+  Settings(GObject.Object)  свойства из таблицы, sidebar_width (315)
+  load()/save()         чтение и атомарная запись JSON с валидацией
+  coerce()              приведение значения из файла к типу и границам
+  list_fonts()          список системных шрифтов (Pango)
+
+src/themes.py
+  THEME_ORDER            порядок тем в списке
+  THEMES                 темы: system (системная, по умолчанию), graphite,
+                         midnight, chocolate, light, ocean, forest, sunset,
+                         lavender, nord; тема — палитра цветов (данные)
+  THEME_CHOICES          (id, подпись) для интерфейса
+  palette_css()          единственный генератор CSS из палитры
+  BASE_CSS               общие правила (углы окон, кнопки, анимации)
+  TOOLBAR_SIZES          толщина панели: small 28 / compact 34 / normal 46
+  ThemeManager.apply()   один CSS-провайдер, смена темы на лету
+  line_highlight_rgba()  цвет подсветки строки для Gtk.TextTag
+
+src/installer.py
+  install()/uninstall()/is_installed()/available()  установка в ~/.local
+  (в системной установке deb отключена, в C не переносится)
+
+
+5. СБОРКА И ЗАПУСК
+------------------
+Запуск из исходников:      cd ~/Документы/Graphiten && ./run.sh
+Открыть файл:              ./run.sh файл.md   (встроенный просмотрщик)
+Установка локально:        ./install.sh
+Системная установка:       sudo apt install ./graphiten_1.2.3_all.deb
+Пересборка монолита:       python3 build/build_single.py
+Пересборка deb:            cd build/deb_build && ./build_deb.sh
+  (если dpkg-deb не находит временный каталог: TMPDIR=/path ./build_deb.sh)
+
+Зависимости (Debian): python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-pango-1.0
+
+
+6. ГОРЯЧИЕ КЛАВИШИ
+------------------
+Ctrl+N        новая заметка
+Ctrl+S        сохранить как файл
+Ctrl+P        экспорт в PDF
+Ctrl+,        настройки
+F9            показать/скрыть сайдбар
+F11           полный экран
+Ctrl++/-/0    масштаб шрифта
+Ctrl+колесо   масштаб шрифта
+Ctrl+O        открыть файл во встроенном просмотрщике
+Esc           закрыть окно настроек

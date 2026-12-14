@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Обёртка запуска Graphiten из системной установки (/usr/bin/graphiten).
+if ! python3 -c "import gi; gi.require_version('Gtk','4.0'); gi.require_version('Adw','1')" >/dev/null 2>&1; then
+    echo "Ошибка: не установлены GTK4/Libadwaita для Python." >&2
+    echo "  sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1" >&2
+    exit 1
+fi
+
+# Помечаем, что запуск идёт из установленной копии — при первом запуске
+# приложение предложит создать ярлык на рабочем столе.
+export GRAPHITEN_INSTALLED=1
+exec python3 /usr/share/mogged-notes/main.py "$@"

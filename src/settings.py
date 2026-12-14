@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""Настройки приложения. Хранятся в ~/.config/mogged_notes/settings.json.
+
+Все настройки описаны одной таблицей SETTING_SPECS: имя поля, тип, значение
+по умолчанию и допустимые значения. Из неё выводятся свойства GObject, которым
+можно передавать значения по умолчанию в C, словарь DEFAULTS и проверка того,
+что пришло из файла. Второго списка дефолтов в проекте быть не должно.
+
+В C это будет `static const SettingSpec g_setting_specs[]` плюс
+`GParamSpec g_object_class_install_property()`, и те же проверки на тех же
+значениях из таблицы.
+"""
+
+import json
+import os
+import sys
+
+import gi
+
+gi.require_version("PangoCairo", "1.0")
+
+from gi.repository import GLib, GObject, PangoCairo
+
+from info import (
+    ANIMATION_MAX,
+    ANIMATION_MIN,
+    FONT_MAX,
+    FONT_MIN,
+    SIDEBAR_MAX,
+    SIDEBAR_MIN,
+    settings_path,
+)
+from themes import THEME_CHOICES
+
+# Варианты выбора для ComboRow: (id, подпись). Порядок = порядок в выпадающем
+# списке; единственный источник — THEMES в themes.py. Идентификаторы из этих
+# же таблиц проверяет валидация, отдельных списков нет.
+CHOICES = {
+    "theme": THEME_CHOICES,
+    "sidebar_position": (("left", "Слева"), ("right", "Справа")),
+    "toolbar_size": (("normal", "Обычная"), ("compact", "Компактная"), ("small", "Малая")),
+    "editor_width": (("narrow", "Узкая"), ("medium", "Средняя"), ("wide", "Широкая")),
+}
+
+# Описание полей. `range` обязателен для int, `choices` — для полей с CHOICES,
+# `step` — шаг спин-кнопки (для int).
+SETTING_SPECS = (
+    {"field": "theme", "prop": "theme", "type": str, "default": "system", "choices": "theme", "step": 1},
+    {"field": "font_family", "prop": "font-family", "type": str, "default": "Sans"},
+    {"field": "font_size", "prop": "font-size", "type": int, "default": 13, "range": (FONT_MIN, FONT_MAX), "step": 1},
+    {"field": "sidebar_position", "prop": "sidebar-position", "type": str, "default": "left", "choices": "sidebar_position"},
+    {"field": "sidebar_width", "prop": "sidebar-width", "type": int, "default": 315, "range": (SIDEBAR_MIN, SIDEBAR_MAX), "step": 10},
+    {"field": "sidebar_collapsed", "prop": "sidebar-collapsed", "type": bool, "default": False},
+    {"field": "sidebar_animation_duration", "prop": "sidebar-animation-duration", "type": int, "default": 300, "range": (ANIMATION_MIN, ANIMATION_MAX), "step": 50},
+    {"field": "detach_settings_window", "prop": "detach-settings-window", "type": bool, "default": False},
+    {"field": "last_note", "prop": "last-note", "type": str, "default": ""},
+    {"field": "show_toolbar", "prop": "show-toolbar", "type": bool, "default": True},
+    {"field": "toolbar_size", "prop": "toolbar-size", "type": str, "default": "normal", "choices": "toolbar_size"},
+    {"field": "editor_width", "prop": "editor-width", "type": str, "default": "wide", "choices": "editor_width"},
+    {"field": "editor_margins", "prop": "editor-margins", "type": bool, "default": True},
+    {"field": "highlight_current_line", "prop": "highlight-current-line", "type": bool, "default": False},
+)
+
+DEFAULTS = {spec["field"]: spec["default"] for spec in SETTING_SPECS}
+SETTINGS_PATH = settings_path()
+
+
+def spec_for(field):
+    for spec in SETTING_SPECS:
+        if spec["field"] == field:
+            return spec
+    raise KeyError(field)
+
+
+def step_for(field):
+    return spec_for(field).get("step", 1)
+
+
+def choices_for(field):
+    """Список (id, подпись) для поля-выбора, либо () для прочих полей."""
+    name = spec_for(field).get("choices")
+    return CHOICES[name] if name else ()
+
+
+def coerce(field, value):
+    """Приводит значение из файла к типу поля и обрезает его до допустимого.
+
+    Возвращает None, если значение испорчено и брать его нельзя — тогда
+    используется значение по умолчанию. В C — та же функция валидатора.
+    """
+    spec = spec_for(field)
+    kind = spec["type"]
+    if kind is bool:
+        return value if isinstance(value, bool) else None
+    if kind is int:
+        if isinstance(value, bool):
+            return None
+        try:
+            number = int(value)
+        except (TypeError, ValueError):
+            return None
+        low, high = spec["range"]
+        return max(low, min(high, number))
+    text = value if isinstance(value, str) else None
+    if text is None:
+        return None
+    text = text.strip()
+    if spec.get("choices"):
+        valid = {ident for ident, _ in CHOICES[spec["choices"]]}
+        if text not in valid:
+            return None
+    return text
+
+
+class Settings(GObject.Object):
+    __gtype_name__ = "MoggedSettings"
+
+    theme = GObject.Property(type=str, default=DEFAULTS["theme"])
+    font_family = GObject.Property(type=str, default=DEFAULTS["font_family"])
+    font_size = GObject.Property(type=int, default=DEFAULTS["font_size"])
+    sidebar_position = GObject.Property(type=str, default=DEFAULTS["sidebar_position"])
+    sidebar_width = GObject.Property(type=int, default=DEFAULTS["sidebar_width"])
+    sidebar_collapsed = GObject.Property(type=bool, default=DEFAULTS["sidebar_collapsed"])
+    sidebar_animation_duration = GObject.Property(
+        type=int, default=DEFAULTS["sidebar_animation_duration"]
+    )
+    detach_settings_window = GObject.Property(
+        type=bool, default=DEFAULTS["detach_settings_window"]
+    )
+    last_note = GObject.Property(type=str, default=DEFAULTS["last_note"])
+    show_toolbar = GObject.Property(type=bool, default=DEFAULTS["show_toolbar"])
+    toolbar_size = GObject.Property(type=str, default=DEFAULTS["toolbar_size"])
+    editor_width = GObject.Property(type=str, default=DEFAULTS["editor_width"])
+    editor_margins = GObject.Property(type=bool, default=DEFAULTS["editor_margins"])
+    highlight_current_line = GObject.Property(
+        type=bool, default=DEFAULTS["highlight_current_line"]
+    )
+
+    def __init__(self):
+        super().__init__()
+        self.path = SETTINGS_PATH
+        self.load()
+
+    def load(self):
+        data = {}
+        try:
+            with open(self.path, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            data = {}
+        if not isinstance(data, dict):
+            data = {}
+
+        for spec in SETTING_SPECS:
+            field = spec["field"]
+            value = coerce(field, data[field]) if field in data else None
+            setattr(self, field, spec["default"] if value is None else value)
+
+    def save(self):
+        data = {spec["field"]: getattr(self, spec["field"]) for spec in SETTING_SPECS}
+        tmp = self.path + ".tmp"
+        try:
+            os.makedirs(os.path.dirname(self.path), exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(data, fh, ensure_ascii=False, indent=2)
+            os.replace(tmp, self.path)
+        except OSError as exc:
+            print(f"Не удалось сохранить настройки: {exc}", file=sys.stderr)
+
+
+def list_fonts():
+    """Список имён системных шрифтов (семейства Pango), отсортированный."""
+    families = set()
+    try:
+        font_map = PangoCairo.FontMap.get_default()
+        for family in font_map.list_families():
+            name = family.get_name()
+            if name:
+                families.add(name)
+    except GLib.Error:
+        pass
+    return sorted(families, key=str.lower)

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#565e68"/>
+      <stop offset="1" stop-color="#2a2f36"/>
+    </linearGradient>
+  </defs>
+  <!-- лист заметки с загнутым уголком -->
+  <path d="M24 12 C18.5 12 16 14.5 16 20 L16 108 C16 113.5 18.5 116 24 116 L104 116 C109.5 116 112 113.5 112 108 L112 36 L88 12 Z" fill="url(#body)"/>
+  <!-- отогнутый уголок -->
+  <path d="M88 12 L112 12 L112 36 Z" fill="#5b6470"/>
+  <path d="M88 12 L112 36" stroke="#3c434b" stroke-width="2"/>
+  <!-- строки текста -->
+  <rect x="32" y="54" width="56" height="9" rx="4.5" fill="#cdd3da" opacity="0.92"/>
+  <rect x="32" y="72" width="64" height="9" rx="4.5" fill="#cdd3da" opacity="0.72"/>
+  <rect x="32" y="90" width="44" height="9" rx="4.5" fill="#cdd3da" opacity="0.52"/>
+</svg>

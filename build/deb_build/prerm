@@ -1,0 +1,33 @@
+#!/bin/sh
+set -e
+
+# Удаляем ярлык с рабочего стола реального пользователя (если известен).
+# Файл меню /usr/share/applications/io.mogged.notes.desktop удаляется самим
+# dpkg автоматически; здесь дополнительно обновляем базу ярлыков.
+remove_desktop_shortcut() {
+    real_user="${SUDO_USER:-}"
+    if [ -z "$real_user" ]; then
+        real_user="$(logname 2>/dev/null || true)"
+    fi
+    if [ -n "$real_user" ] && [ "$real_user" != "root" ]; then
+        real_home="$(getent passwd "$real_user" 2>/dev/null | cut -d: -f6)"
+        [ -n "$real_home" ] || return 0
+        for d in "$real_home/Desktop" "$real_home/Рабочий стол"; do
+            [ -e "$d/io.mogged.notes.desktop" ] && rm -f "$d/io.mogged.notes.desktop" 2>/dev/null || true
+        done
+    fi
+}
+
+case "$1" in
+    remove|purge)
+        remove_desktop_shortcut
+        if command -v update-desktop-database >/dev/null 2>&1; then
+            update-desktop-database /usr/share/applications >/dev/null 2>&1 || true
+        fi
+        if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+            gtk-update-icon-cache -q -t -f /usr/share/icons/hicolor >/dev/null 2>&1 || true
+        fi
+        ;;
+esac
+
+exit 0
