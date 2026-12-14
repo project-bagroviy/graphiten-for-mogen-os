@@ -253,28 +253,42 @@ class SidebarSplit:
     def set_reveal(self, revealed):
         """`revealed=False` — свернуть сайдбар (виден только редактор).
 
-        `NavigationSplitView` в широком режиме держит обе панели рядом, и
-        `show_content` там сайдбар не прячет. Поэтому приложение явно прячет
-        sidebar-страницу: в раскладке libadwaita она перестаёт занимать место.
-        (Строго «уехать» анимацией этого не сделать — финальный тип
-        libadwaita не даёт переопределить раскладку; сворачивание мгновенное,
-        как закрытие страницы в штатной навигации.)
+        Место освобождается только через штатное состояние
+        «collapsed + show_content»: тогда libadwaita показывает одну
+        контентную страницу и отдаёт ей всю ширину. Простое скрытие
+        sidebar-страницы прячет панель, но контент остаётся прежней ширины
+        (проверено: 685 при окне 1000) — это и был баг «сайдбар исчез,
+        а поле не расширилось».
+
+        Поэтому в широком режиме приложение само включает collapsed, чтобы
+        выйти в то же состояние, а при развороте возвращает обратное.
+        В C — те же два свойства AdwNavigationSplitView.
         """
         widget = self.widget
-        sidebar_page = widget.props.sidebar
-        if sidebar_page is None:
+        if widget.props.sidebar is None:
             return
-        if widget.props.collapsed:
-            widget.props.show_content = not revealed
+        if revealed:
+            # Развернуть: ПОРЯДОК ВАЖЕН. Сначала show_content=False (снимаем
+            # «показать контент»), потом collapsed=False. Обратный порядок
+            # в libadwaita 1.7 зацикливает notify::collapsed.
+            widget.props.show_content = False
+            widget.props.collapsed = False
         else:
-            sidebar_page.props.visible = bool(revealed)
+            # Свернуть = показать контент без сайдбара (штатное состояние
+            # libadwaita: collapsed + show_content). Порядок обратный.
+            widget.props.collapsed = True
             widget.props.show_content = True
 
     def get_reveal(self):
-        sidebar = self.widget.props.sidebar
-        return bool(sidebar is not None and sidebar.props.visible
-                    and (not self.widget.props.collapsed
-                         or self.widget.props.show_content))
+        """Виден ли сайдбар: True — панель рядом с редактором.
+
+        Свёрнутое состояние в терминах libadwaita — это `collapsed=True` и
+        `show_content=True` (показана одна контентная страница).
+        """
+        widget = self.widget
+        if widget.props.sidebar is None:
+            return False
+        return not (widget.props.collapsed and widget.props.show_content)
 
     def set_reveal_duration(self, duration):
         self._duration = max(0, int(duration))
@@ -958,16 +972,19 @@ class NotesApplication(Adw.Application):
         self.toggle_sidebar()
 
     def toggle_sidebar(self):
-        # set_setting() уведомляет обработчик notify::sidebar-collapsed,
-        # он и сворачивает сайдбар, и пересчитывает колонку текста.
+        # Состояние сайдбара живёт в двух местах: настройка
+        # sidebar_collapsed и реальное состояние split view. Расхождение
+        # между ними (после ресайза окна libadwaita сама меняет collapsed)
+        # ломало переключение — переключаемся от РЕАЛЬНОГО состояния.
+        if self.sidebar_paned is None:
+            return
+        # Виден сейчас → collapsed=True (свернуть); скрыт → False (развернуть).
         self.set_setting(
-            "sidebar_collapsed", not self.settings.sidebar_collapsed
+            "sidebar_collapsed", self.sidebar_paned.get_reveal()
         )
-        # Animate the sidebar
-        if self.sidebar_paned is not None:
-            self.sidebar_paned.set_reveal_duration(
-                self.settings.sidebar_animation_duration
-            )
+        self.sidebar_paned.set_reveal_duration(
+            self.settings.sidebar_animation_duration
+        )
 
     def _collapse_icon(self):
         """Возвращает реально существующую в теме иконку для кнопки сайдбара."""
