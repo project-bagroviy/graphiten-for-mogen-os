@@ -1646,6 +1646,10 @@ class NotesApplication(Adw.Application):
         закрывается и ничего не сбрасывается, пока пользователь не выберет
         «Закрыть без сохранения» («Повторить» пробует записать ещё раз).
         """
+        if window is not self.window:
+            # Закрывается не главное окно — разрешение «без сохранения» к нему
+            # не относится (оно всегда одноразовое для главного окна).
+            self._force_close = False
         if window is self.window:
             if self._force_close:
                 # Пользователь выбрал «Закрыть без сохранения»: одноразовое
@@ -1762,10 +1766,36 @@ class NotesApplication(Adw.Application):
         `discard=True` — пользователь выбрал «Закрыть без сохранения»:
         одноразовый флаг `_force_close` ставится здесь, прямо перед close();
         `on_close_request` сбрасывает его при использовании.
+
+        Защита от «залипшего» флага и мёртвого self.window: если окно к этому
+        моменту уже ушло из приложения (close-request не пришёл — например,
+        окно скрыто/немаршаллизировано), или close() не привёл к
+        close-request (флаг остался неиспользованным), — флаг сбрасываем, а
+        ссылку на исчезнувшее окно забываем (иначе следующий build_window()
+        вернул бы рано, а следующее закрытие прошло бы без сохранения).
         """
-        if window is not None:
-            self._force_close = bool(discard)
-            window.close()
+        if window is None:
+            self._force_close = False
+            return GLib.SOURCE_REMOVE
+        # Окно уже не в приложении: закрывать нечего — только уборка.
+        if window not in self.get_windows():
+            if window is self.window:
+                self._reset_window_state()
+                self.window = None
+            self._force_close = False
+            return GLib.SOURCE_REMOVE
+        self._force_close = bool(discard)
+        window.close()
+        # Флаг обязан быть потреблён on_close_request (реальное закрытие).
+        # Если close() ничего не сделал (окно не показано/диалог перехватил
+        # close-request) — не оставляем флаг «залипшим»: следующее закрытие
+        # обязано пройти обычный путь с сохранением.
+        if self._force_close:
+            self._force_close = False
+            if window not in self.get_windows():
+                if window is self.window:
+                    self._reset_window_state()
+                    self.window = None
         return GLib.SOURCE_REMOVE
 
     def _reset_window_state(self):
@@ -1820,6 +1850,9 @@ class NotesApplication(Adw.Application):
         self.info_dialog = None
         self._viewer_request = None
         self._save_error_dialog = None
+        # Разрешение «закрыть без сохранения» относится к уходящему окну —
+        # с ним же и сбрасывается (не должно пережить окно).
+        self._force_close = False
 
     def on_window_destroy(self, window):
         # Уничтожение без close-request (выход приложения, принудительный
@@ -2854,7 +2887,16 @@ class NotesApplication(Adw.Application):
             callback(file_path, None)
             return
         # Терпимое декодирование: битая кодировка не должна скрывать текст.
-        callback(file_path, bytes(data).decode("utf-8", "replace"))
+        # Сначала пробуем строгий UTF-8 (обычный случай без U+FFFD), затем —
+        # замена битых байтов на U+FFFD (разметка .md при этом всё равно
+        # накладывается: смещения считаются по символам, U+FFFD — один
+        # символ; важно не отключать markdown из-за одного битого байта).
+        raw = bytes(data)
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode("utf-8", "replace")
+        callback(file_path, text)
 
     def _on_viewer_loaded(self, file_path, content):
         """Текст файла прочитан: показать, если запрос ещё актуален.

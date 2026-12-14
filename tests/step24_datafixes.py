@@ -454,6 +454,113 @@ def main():
           f"win={app.window} windows={len(app.get_windows())}")
     app._shutting_down = False
 
+    # ---------- приёмка-4: _force_close не залипает на скрытом окне ----------
+    if app.window is None:
+        app.build_window()
+        _w = app.window
+        _w.set_default_size(1000, 640)
+        _w.set_visible(False); _w.present(); pump(30); _w.set_visible(False); pump(80)
+    # Сценарий критика №1: скрытое окно, ошибка записи, «Закрыть без
+    # сохранения» (прямой вызов _on_save_error_response, как в тестах) →
+    # close() на скрытом окне не шлёт close-request → окно остаётся в
+    # get_windows(), флаг не должен залипнуть, а новое окно/закрытие с
+    # правкой обязано сохранять.
+    app.notes.remove_all()
+    hs = M.Note("h1.md", "# H\nоригинал")
+    app.notes.append(hs)
+    app.switch_to(hs)
+    app.save_note(hs)
+    pump(50)
+    win_h = app.window
+    win_h.set_visible(False)
+    win_h.present(); pump(30); win_h.set_visible(False); pump(100)
+    hs.text = "# H\nправка H"
+    hs.modified = True
+    app._write_file = lambda path, text: (False, "I/O error")
+    res = app.on_close_request(win_h)
+    app._write_file = orig_write
+    dlg = app._save_error_dialog
+    check("G1 скрытое окно + ошибка: диалог создан, закрытие отменено", res is True and dlg is not None)
+    app._on_save_error_response(dlg, "discard", win_h, False)
+    pump(250)
+    check("G2 discard на скрытом окне: _force_close НЕ залип (False)",
+          app._force_close is False, f"force={app._force_close}")
+    check("G3 окно закрыто/забыто или остаётся живым без залипшего флага",
+          app._force_close is False
+          and (app.window is None or app.window is win_h),
+          f"window={app.window is None} force={app._force_close}")
+    # если окно осталось живым (headless: close() на скрытом окне — no-op),
+    # новое закрытие с правкой обязано сохранить (флаг не залит)
+    if app.window is not None:
+        app.notes.remove_all()
+        hs2 = M.Note("h2.md", "# H2\nоригинал H2")
+        app.notes.append(hs2)
+        app.switch_to(hs2)
+        app.save_note(hs2)
+        pump(50)
+        hs2.text = "# H2\nправка H2"
+        hs2.modified = True
+        res2 = app.on_close_request(app.window)
+        pump(50)
+        check("G4 закрытие после discard-скрытого: правка СОХРАНЕНА (не потеряна)",
+              res2 is False
+              and open(os.path.join(notes, "h2.md"), encoding="utf-8").read() == "# H2\nправка H2",
+              f"res={res2} file={open(os.path.join(notes, 'h2.md'), encoding='utf-8').read()!r}")
+        app._force_close = False
+    else:
+        check("G4 (окно закрылось) — повторное сохранение не требуется", True)
+
+    # ---------- приёмка-4: settings.json рекурсивно вложенный (RecursionError) ----------
+    import settings as S
+    sp_path = info.settings_path()
+    os.makedirs(os.path.dirname(sp_path), exist_ok=True)
+    with open(sp_path, "w", encoding="utf-8") as fh:
+        fh.write("[" * 100000 + "]" * 100000)
+    err = None
+    try:
+        s_obj = S.Settings()
+        s_obj.load()
+    except Exception as exc:  # noqa: BLE001
+        err = f"{type(exc).__name__}: {exc}"
+    check("H1 settings.json вложенность 100000: load() без RecursionError", err is None, str(err))
+    check("H2 после битого JSON — дефолты", err is None and s_obj.font_size == 13
+          and s_obj.sidebar_width == 315, f"{getattr(s_obj, 'font_size', None)}")
+    try:
+        os.remove(sp_path)
+    except OSError:
+        pass
+
+    # ---------- приёмка-4: .md с битым байтом сохраняет разметку ----------
+    if app.window is None:
+        app.build_window()
+        _w = app.window
+        _w.set_default_size(1000, 640)
+        _w.set_visible(False); _w.present(); pump(30); _w.set_visible(False); pump(80)
+    md_bad = os.path.join(notes, "bad_md.md")
+    with open(md_bad, "wb") as fh:
+        fh.write(b"# Header\n**bold** \xff and *italic*")
+    app.open_file_in_viewer(md_bad)
+    pump(300)
+    tv = app.viewer_text_view
+    if tv is not None:
+        buf = tv.get_buffer()
+        tags = set()
+        it = buf.get_start_iter()
+        while True:
+            for t in it.get_tags():
+                tags.add(t.props.name)
+            if not it.forward_to_tag_toggle(None):
+                break
+        check("I1 .md с битым байтом: разметка наложена (md-h1/md-bold/md-italic)",
+              {"md-h1", "md-bold", "md-italic"} <= tags, str(sorted(tags)))
+        check("I2 в тексте U+FFFD на месте битого байта (не пусто/не сбой)",
+              "\ufffd" in buf.get_text(buf.get_start_iter(), buf.get_end_iter(), True))
+    else:
+        check("I1 .md с битым байтом: просмотрщик открылся", False)
+    if app.viewer_dialog is not None:
+        app.viewer_dialog.close()
+        pump(100)
+
     # ---------- Б5: C-чистка — SettingId (int-константы) и сбросы ----------
     import settings as S
     check("C1 SettingId: SETTING_THEME=0 → field_name 'theme'; spec_for(id) находит поле",

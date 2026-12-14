@@ -197,7 +197,9 @@ class Settings(GObject.Object):
         try:
             with open(self.path, "r", encoding="utf-8") as fh:
                 data = json.load(fh)
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
+            # RecursionError — экстремально вложенный JSON (`[[[[…]]]]`):
+            # json.load уходит в рекурсию и роняет старт приложения.
             data = {}
         if not isinstance(data, dict):
             data = {}

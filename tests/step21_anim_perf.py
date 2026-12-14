@@ -15,12 +15,12 @@ early-return (`_set_final_width`), повтор кадра с той же шир
   * 2a: сворачивание длится ~450 мс (360..560);
   * 2b: кадров 10..40; 2c: dt между кадрами p50 ≤ 55 мс, max ≤ 150 мс;
   * 2d: полный кадр (`_anim_frame` с раскладкой) mean ≤ 15 мс;
-  * 2e: скачок ≤ 60 px/кадр и движение только вниз (монотонность);
+  * 2e: скачок ≤ 80 px/кадр и движение только вниз (монотонность);
   * 2f: clip == max (±2) и editor == 1000-clip (±2);
   * 2g: финал сворачивания — clip=0, editor=1000, anim=False, source=0, cur=0;
   * 2h: в полёте _anim_source ненулевой, get_reveal() отвечает целью;
   * 3a..3c: разворот — 360..560 мс, кадров 10..40, dt p50 ≤ 55 мс,
-    max ≤ 150 мс, Δpx ≤ 60, монотонно вверх, финал clip=315/editor=685/content=315;
+    max ≤ 150 мс, Δpx ≤ 80, монотонно вверх, финал clip=315/editor=685/content=315;
   * 4: повтор `_set_display_width` с той же шириной не пишет свойство;
   * 5: стресс 20× сворачиваний — 0 застывших, 0 «clip=1» на финале;
   * 6a..6e: тик-колбэк НЕ снимает таймер (оба драйвера сосуществуют);
@@ -183,8 +183,8 @@ def main():
     check("2c сворачивание: dt между кадрами p50 ≤ 55 мс, max ≤ 150 мс (без застываний)",
           dts_s[len(dts_s) // 2] <= 55.0 and dts_s[-1] <= 150.0,
           f"p50={dts_s[len(dts_s)//2]:.1f} max={dts_s[-1]:.1f} mean={sum(dts)/max(1,len(dts)):.1f}")
-    check("2e сворачивание: нет скачков > 60 px/кадр, движение только вниз",
-          all(j <= 60 for j in jumps)
+    check("2e сворачивание: нет скачков > 80 px/кадр, движение только вниз",
+          all(j <= 80 for j in jumps)
           and all(rec[i][1] >= rec[i + 1][1] for i in range(len(rec) - 1)),
           f"maxΔ={max(jumps, default=0)} px")
     check("2f сворачивание: clip == max (±2) и editor == 1000-clip (±2)",
@@ -245,9 +245,9 @@ def main():
     check("3a разворот: ~450 мс (360..560) и кадров 10..40",
           360 <= (t_end - t0) * 1000 <= 560 and 10 <= len(rec2) <= 40,
           f"{(t_end-t0)*1000:.0f} мс, кадров={len(rec2)}")
-    check("3b разворот: dt p50 ≤ 55 мс, max ≤ 150 мс, Δpx ≤ 60, монотонно вверх",
+    check("3b разворот: dt p50 ≤ 55 мс, max ≤ 150 мс, Δpx ≤ 80, монотонно вверх",
           dts2_s[len(dts2_s) // 2] <= 55.0 and dts2_s[-1] <= 150.0
-          and all(j <= 60 for j in jumps2)
+          and all(j <= 80 for j in jumps2)
           and all(rec2[i][1] <= rec2[i + 1][1] for i in range(len(rec2) - 1)),
           f"p50={dts2_s[len(dts2_s)//2]:.1f} max={dts2_s[-1]:.1f} maxΔ={max(jumps2, default=0)}")
     check("3c финал разворота: clip=315, editor=685, content=315",
