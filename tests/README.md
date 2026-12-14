@@ -56,4 +56,7 @@ GRAPHITEN_TEST_SRC=/path/to/copy/src python3 tests/step12_windows.py
 | step16_close.py | закрытие окна после диалога ошибки (B1/B2/B10) |
 | step17_blocking.py | лимит Markdown, unbind, font_family, диалоги сохранения, ширина/вид |
 | step18_prefs_anim.py | пункт «Длительность анимации» под «Шириной сайдбара», на лету |
+| step19_dialogs.py | размеры/отступы диалогов «Сведения» и «Переименовать», меню |
+| step20_empty_startup.py | пустой старт, ширина редактора, иконка сворачивания |
+| step21_anim_perf.py | производительность и устойчивость анимации (стресс 20×); пороги таймингов (p50/mean) под нагрузкой могут «плыть» |
 | smoke_bundle.py | импорт монолита `Graphiten` |
