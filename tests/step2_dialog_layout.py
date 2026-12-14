@@ -5,7 +5,7 @@
 поверхность диалога не мапится, проверяем: состав/тексты/фокус/закрытие
 (Enter, Отмена, пустой ввод, длинный текст, «#»), а геометрию — ручной
 раскладкой (Graphene.Rect) с проверкой, что entry и кнопки получают
-ненулевые размеры и ширина диалога ≤ content_width (460).
+ненулевые размеры и ширина диалога ≤ content_width (info.RENAME_DIALOG_WIDTH).
 """
 import os
 import sys
@@ -93,14 +93,16 @@ def main():
     check("фокус на поле ввода (grab_focus после present)",
           root.get_focus() is entry.get_first_child() or root.get_focus() is entry,
           f"focus={type(root.get_focus()).__name__ if root.get_focus() else None}")
-    check("content_width диалога = 460", dlg.get_content_width() == 460, str(dlg.get_content_width()))
+    check("content_width диалога = RENAME_DIALOG_WIDTH (520)",
+          dlg.get_content_width() == info.RENAME_DIALOG_WIDTH == 520,
+          str(dlg.get_content_width()))
 
     # Ручная раскладка (диалог не замаплен): size_allocate на прокси.
     proxy = dlg.get_first_child()
     try:
         from gi.repository import Gdk
         rect = Gdk.Rectangle()
-        rect.x, rect.y, rect.width, rect.height = 0, 0, 460, 300
+        rect.x, rect.y, rect.width, rect.height = 0, 0, info.RENAME_DIALOG_WIDTH, 300
         proxy.size_allocate(rect, -1)
         run_loop(100)
         e_w, b_w = entry.get_width(), buttons[0].get_width()
@@ -108,8 +110,9 @@ def main():
               e_w > 0 and b_w > 0, f"entry w={e_w}, button w={b_w}, proxy={proxy.get_width()}x{proxy.get_height()}")
         sizes = [(b.get_label(), b.get_width(), b.get_height()) for b in buttons]
         sr = {(b.get_label()): tuple(b.get_size_request()) for b in buttons}
-        check("кнопки запрашивают 96x28 (DIALOG_BUTTON_WIDTH/HEIGHT, CSS-класс dialog-fixed)",
-              all(w == 96 and h == 28 for (w, h) in sr.values()),
+        check("кнопки запрашивают 112x36 (info.DIALOG_BUTTON_WIDTH/HEIGHT, CSS-класс dialog-fixed)",
+              all(w == info.DIALOG_BUTTON_WIDTH and h == info.DIALOG_BUTTON_HEIGHT
+                  for (w, h) in sr.values()),
               f"size_request={sr} (после ручного allocate: {sizes})")
     except Exception as exc:  # noqa: BLE001
         print("INFO ручная раскладка не удалась:", type(exc).__name__, exc)

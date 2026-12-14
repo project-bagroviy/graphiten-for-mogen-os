@@ -13,6 +13,7 @@
 """
 
 import json
+import math
 import os
 import sys
 
@@ -103,9 +104,15 @@ def coerce(field, value):
     if kind is int:
         if isinstance(value, bool):
             return None
+        if isinstance(value, float) and (
+                not math.isfinite(value) or value != int(value)):
+            # float в int-поле: NaN/∞/дробное (1.5) — значение испорчено,
+            # берём значение по умолчанию, а не зажимаем к минимуму.
+            return None
         try:
             number = int(value)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
+            # OverflowError — float('inf') из JSON (`1e999`).
             return None
         low, high = spec["range"]
         return max(low, min(high, number))
@@ -179,6 +186,12 @@ class Settings(GObject.Object):
                 json.dump(data, fh, ensure_ascii=False, indent=2)
             os.replace(tmp, self.path)
         except OSError as exc:
+            # Временный файл не должен оставаться после сбоя (иначе мусор в
+            # ~/.config и путаница при следующей ручной правке).
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
             print(f"Не удалось сохранить настройки: {exc}", file=sys.stderr)
 
 

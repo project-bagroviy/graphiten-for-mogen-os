@@ -319,7 +319,8 @@ BASE_CSS = f"""
     font-weight: 600;
 }}
 .note-snippet {{
-    opacity: 0.75;
+    /* Без opacity: dim_fg уже приглушённый; opacity понижал контраст
+       ниже WCAG AA (4.5) в части тем (light/nord/graphite/midnight). */
 }}
 .app-sidebar scrolledwindow {{
     background-color: transparent;
@@ -336,14 +337,17 @@ BASE_CSS = f"""
 }}
 
 /* Диалог переименования: собственная геометрия кнопок, подсветка
-   при наведении анимируется 0.75 с; размеры не меняются. */
+   при наведении анимируется 0.75 с; размеры не меняются. Кнопки крупнее
+   (36 px высотой, ширина задаётся в info.DIALOG_BUTTON_WIDTH) — как в
+   libadwaita, с запасом по горизонтали. */
 headerbar button.dialog-fixed {{
     border-radius: 999px;
-    padding: 4px 12px;
-    margin: 0 2px;
-    font-size: 0.92em;
+    padding: 6px 16px;
+    margin: 0 4px;
+    font-size: 0.95em;
     font-weight: 600;
-    min-height: 16px;
+    min-height: 24px;
+    min-width: 72px;
 }}
 headerbar button.dialog-animated {{
     transition: color 750ms ease,
@@ -368,6 +372,7 @@ headerbar button.dialog-save-button.dialog-animated:hover {{
 entry.dialog-entry {{
     min-height: 40px;
     border-radius: 9px;
+    font-size: 1.05em;
 }}
 
 button:not(.flat):not(.image-button):not(.image-text-button):not(.pill) {{

@@ -103,22 +103,32 @@ def main():
     except Exception:  # noqa: BLE001
         pass
 
-    # Реальная иконочная тема здесь может иметь sidebar-show-symbolic;
-    # проверяем обе ветки: с иконкой и без (подменяем _collapse_icon_name-вход
-    # через временную подмену Gtk.IconTheme.get_for_display не будем — просто
-    # считаем ожидаемое по факту наличия иконки в теме).
+    # Иконка зависит от состояния и стороны: развёрнут — стрелка по стороне
+    # (левая панель go-previous, правая go-next); свёрнут — sidebar-show[-right]
+    # (если икона есть в теме) или зеркальная стрелка.
     from gi.repository import Gdk, Gtk
     theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
     has_icon = theme.has_icon("sidebar-show-symbolic")
-    expect = "sidebar-show-symbolic" if has_icon else None
     got = app._collapse_icon_name(True)
-    check("3b _collapse_icon_name(True): sidebar-show-symbolic или стрелка по стороне",
-          got == "sidebar-show-symbolic" if has_icon else got in ("go-previous-symbolic", "go-next-symbolic"),
-          f"got={got} has_icon={has_icon}")
+    check("3b _collapse_icon_name(True): стрелка по стороне (левая панель → go-previous)",
+          got == "go-previous-symbolic", f"got={got}")
     got_collapsed = app._collapse_icon_name(False)
-    check("3c _collapse_icon_name(False): иконка возвращается",
-          isinstance(got_collapsed, str) and got_collapsed in (
-              "sidebar-show-symbolic", "go-previous-symbolic", "go-next-symbolic"), got_collapsed)
+    expected_collapsed = "sidebar-show-symbolic" if has_icon else "go-next-symbolic"
+    check("3c _collapse_icon_name(False): sidebar-show-symbolic (если есть) или go-next",
+          got_collapsed == expected_collapsed,
+          f"got={got_collapsed} has_icon={has_icon}")
+    # правая панель: стрелка зеркалится
+    app.set_setting("sidebar_position", "right")
+    pump(30)
+    check("3c2 правая панель: развёрнут → go-next-symbolic",
+          app._collapse_icon_name(True) == "go-next-symbolic",
+          app._collapse_icon_name(True))
+    check("3c3 правая панель: свёрнут → sidebar-show-right (если есть) или sidebar-show",
+          app._collapse_icon_name(False) in (
+              "sidebar-show-right-symbolic", "sidebar-show-symbolic", "go-previous-symbolic"),
+          app._collapse_icon_name(False))
+    app.set_setting("sidebar_position", "left")
+    pump(30)
     # Состояние берётся из get_reveal(), а не из настройки: разворачиваем
     # сайдбар без анимации, настройку НЕ трогаем (рассинхрон) — иконка
     # должна следовать за реальным состоянием.

@@ -145,8 +145,8 @@ def main():
         # border/bg — не текст, а линия: информативно ≥ 1.15 (видимость)
         bd = contrast(hex_to_rgb(pal["border"]), hex_to_rgb(pal["bg"]))
         check(f"a[{tid}] линия border/bg видна (≥ 1.15)", bd >= 1.15, f"{bd:.2f}")
-        # dim_fg с opacity 0.6 (CSS .note-snippet) — информативно
-        # (декоративный subtitle; WCAG-порог 4.5 к нему не применяем).
+        # dim_fg без opacity (CSS .note-snippet больше не гасит превью):
+        # контраст dim_fg/bg в палитрах уже ≥ 4.5 — см. проверки выше.
 
     # ---------- (d) line_highlight_rgba ----------
     for tid in themes.THEME_ORDER:

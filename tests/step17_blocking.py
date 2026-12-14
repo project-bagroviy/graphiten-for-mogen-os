@@ -253,6 +253,145 @@ def main():
     except OSError:
         pass
 
+    # ---------- НОВЫЙ-1: лимит числа тегов Markdown ----------
+    tags_text = "`a`" * 3000
+    t0 = time.monotonic()
+    app._apply_markdown_tags(app.buffer, tags_text)
+    dt = (time.monotonic() - t0) * 1000
+    check("7h markdown `a`×3000 (9 КБ): быстро (< 1500 мс, лимит тегов)",
+          dt < 1500, f"{dt:.0f} мс")
+    big = "`a`" * 10000
+    t0 = time.monotonic()
+    app._apply_markdown_tags(app.buffer, big)
+    dt = (time.monotonic() - t0) * 1000
+    check("7i markdown `a`×10000 (30 КБ): быстро (< 2000 мс, не 25 с)",
+          dt < 2000, f"{dt:.0f} мс")
+
+    # ---------- НОВЫЙ-2: settings с 1e999/Infinity не роняет старт ----------
+    import json as _json
+    from pathlib import Path as _Path
+    sp = _Path(info.settings_path())
+    sp.parent.mkdir(parents=True, exist_ok=True)
+    sp.write_text('{"font_size": 1e999, "sidebar_width": Infinity, '
+                  '"sidebar_animation_duration": NaN, "theme": "light"}',
+                  encoding="utf-8")
+    err = None
+    try:
+        S2 = S.Settings()
+        S2.load()
+    except Exception as exc:  # noqa: BLE001
+        err = f"{type(exc).__name__}: {exc}"
+    check("7j settings.json с 1e999/Infinity/NaN: load() не падает", err is None, str(err))
+    check("7k после загрузки битых значений — дефолты (font_size=13, width=315, duration=300)",
+          err is None and S2.font_size == 13 and S2.sidebar_width == 315
+          and S2.sidebar_animation_duration == 300,
+          f"font={getattr(S2,'font_size',None)} w={getattr(S2,'sidebar_width',None)} d={getattr(S2,'sidebar_animation_duration',None)}")
+    sp.unlink()
+    # НОВЫЙ-7: float в int-поле (1.5) → None (дефолт), а не зажим к минимуму
+    check("7l coerce(int-поле, 1.5) → None (дефолт, не минимум)", S.coerce("font_size", 1.5) is None)
+    check("7m coerce(int-поле, 13.0) → 13", S.coerce("font_size", 13.0) == 13)
+    check("7n coerce(int-поле, float('inf')) → None",
+          S.coerce("font_size", float("inf")) is None)
+
+    # ---------- НОВЫЙ-3: toggle_sidebar при ошибке сохранения — диалог, состояние не меняется ----------
+    app.notes.remove_all()
+    n_t = M.Note("t.md", "Заметка T")
+    app.notes.append(n_t)
+    app.switch_to(n_t)
+    app.save_note(n_t)
+    pump(30)
+    n_t.text = "Заметка T правка"
+    n_t.modified = True
+    app._write_file = lambda path, text: (False, "I/O error")
+    before = app.settings.sidebar_collapsed
+    app._save_error_dialog = None
+    app.toggle_sidebar()
+    check("7o toggle_sidebar при ошибке сохранения: диалог, sidebar_collapsed не изменён",
+          app._save_error_dialog is not None and app.settings.sidebar_collapsed == before,
+          f"dlg={app._save_error_dialog is not None} before={before} after={app.settings.sidebar_collapsed}")
+    if app._save_error_dialog is not None:
+        app._save_error_dialog = None
+    app._write_file = orig_write
+    n_t.modified = False
+
+    # ---------- НОВЫЙ-5: _backup_notes не следует симлинку назначения ----------
+    import tempfile as _tf2
+    bdir = _Path(_tf2.mkdtemp(prefix="c2_bk_"))
+    ndir = _Path(_tf2.mkdtemp(prefix="c2_nd_"))
+    target_file = bdir / "victim.txt"
+    target_file.write_text("ЦЕЛЬ", encoding="utf-8")
+    # цель симлинка заведомо старше исходника (иначе бэкап её пропустит по mtime)
+    os.utime(target_file, (1_000_000, 1_000_000))
+    (ndir / "x.md").write_text("заметка", encoding="utf-8")
+    os.symlink(target_file, bdir / "x.md")
+    old_notes_dir, old_backup_dir = info.notes_dir, info.backup_dir
+    info.notes_dir = lambda: str(ndir)
+    info.backup_dir = lambda: str(bdir)
+    app._backup_notes()
+    info.notes_dir, info.backup_dir = old_notes_dir, old_backup_dir
+    check("7p бэкап не перезаписывает цель симлинка-назначения",
+          target_file.read_text(encoding="utf-8") == "ЦЕЛЬ"
+          and (bdir / "x.md").read_text(encoding="utf-8") == "заметка"
+          and not (bdir / "x.md").is_symlink(),
+          f"victim={target_file.read_text(encoding='utf-8')!r} dest_link={(bdir / 'x.md').is_symlink()}")
+    _sh.rmtree(str(bdir), ignore_errors=True)
+    _sh.rmtree(str(ndir), ignore_errors=True)
+
+    # ---------- НОВЫЙ-6: путь с «://» — файл, а не URI ----------
+    check("7r URI_SCHEME: схема URI распознаётся ('http://x', 'file:///tmp/x')",
+          app.URI_SCHEME.match("http://x") is not None
+          and app.URI_SCHEME.match("file:///tmp/x") is not None
+          and app.URI_SCHEME.match("/tmp/a.md") is None)
+    # существующий путь, похожий на URI (каталог с двоеточием в имени) —
+    # открывается как ФАЙЛ, а не как URI-схема
+    weird_dir = os.path.join(notes, "a:")
+    os.makedirs(weird_dir, exist_ok=True)
+    weird = os.path.join(weird_dir, "b.md")
+    with open(weird, "w", encoding="utf-8") as fh:
+        fh.write("x")
+    launched = []
+    orig_launch = M.Gio.AppInfo.launch_default_for_uri
+    M.Gio.AppInfo.launch_default_for_uri = staticmethod(lambda uri, ctx: launched.append(uri))
+    app.open_file_external(weird)
+    M.Gio.AppInfo.launch_default_for_uri = orig_launch
+    check("7s существующий путь с двоеточием открывается как файл (file://), не как URI-схема",
+          bool(launched) and launched[0].startswith("file://"),
+          str(launched))
+    try:
+        os.remove(weird)
+        os.rmdir(weird_dir)
+    except OSError:
+        pass
+
+    # ---------- пустое состояние сайдбара при старте с пустой папкой ----------
+    # (проверяется отдельным запуском в step19_dialogs/step20 — см. ниже)
+
+    # ---------- rename_note: при ошибке записи modified остаётся True ----------
+    app.notes.remove_all()
+    rn = M.Note("rn.md", "# Старое\nтекст")
+    app.notes.append(rn)
+    app.switch_to(rn)
+    app.save_note(rn)
+    pump(30)
+    app._write_file = lambda path, text: (False, "I/O error")
+    app.rename_note(rn, "Новое название")
+    app._write_file = orig_write
+    check("7t rename_note при ошибке записи: modified остался True (правка не потеряна)",
+          rn.modified is True and rn.text.startswith("Новое название"),
+          f"modified={rn.modified} text={rn.text[:30]!r}")
+    # и следующее сохранение записывает
+    ok2, _e2 = app.save_note(rn)
+    check("7u следующее сохранение после rename-ошибки записывает новое название",
+          ok2 and open(os.path.join(notes, "rn.md"), encoding="utf-8").read().startswith("Новое название"))
+    check("7v после успешного сохранения modified=False", rn.modified is False)
+
+    # ---------- on_close_request сбрасывает виджеты окна ----------
+    win2 = app.window
+    r = app.on_close_request(win2)
+    check("7w on_close_request: ссылки на виджеты сброшены (window=None, selection=None, stack=None)",
+          r is False and app.window is None and app.selection is None and app.stack is None,
+          f"window={app.window is None} selection={app.selection}")
+
     # ---------- №4 B11: _open_files/on_export_pdf при ошибке сохранения — диалог ----------
     # вернуть текущую заметку (7d очистила список)
     app.notes.remove_all()

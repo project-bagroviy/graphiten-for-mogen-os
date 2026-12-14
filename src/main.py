@@ -56,9 +56,8 @@ APP_CLASS_DIALOG_SAVE = "dialog-save-button"
 
 SIDEBAR_TITLE = "Мои заметки"
 
-# Кнопки диалога переименования: геометрия задаётся здесь и в CSS одинаково.
-DIALOG_BUTTON_WIDTH = 96
-DIALOG_BUTTON_HEIGHT = 28
+# Кнопки диалога переименования: геометрия — константы info.DIALOG_BUTTON_*
+# (в main.py своих дублей нет: в едином файле они бы столкнулись с info).
 
 # Доля ширины редактора, занятая текстом (ключи совпадают с вариантами
 # поля editor_width в settings.CHOICES; для C это enum + таблица долей).
@@ -149,25 +148,36 @@ class Note(GObject.Object):
 class EditorPane(Gtk.Box):
     """Панель редактора: сообщает актуальную ширину для ширины колонки текста.
 
-    В GTK 4 хука `size-allocate` нет, поэтому ширину отслеживаем через
-    сигнал `notify::width` (сужение окна сайдбаром, смена размера окна).
+    В GTK 4 у Gtk.Widget нет свойства `width` (`notify::width` не срабатывает),
+    а сигнал `size-allocate` удалён; подменить `do_size_allocate` у Gtk.Box
+    тоже нельзя — раскладкой владеет Gtk.LayoutManager. Поэтому ширину берём
+    у горизонтальной прокрутки редактора: её `page-size` — это ширина
+    видимой области, и она меняется ровно при каждой раскладке (старт,
+    сайдбар, ресайз окна). `track_scrolled()` вешает обработчик на
+    adjustment (в C — тот же g_signal_connect на GtkAdjustment::notify).
     """
 
     def __init__(self, on_width=None, **kwargs):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, **kwargs)
         self._on_width = on_width
         self._adjusting = False
-        if on_width is not None:
-            self.connect("notify::width", self._width_changed)
+        self._last_width = -1
 
-    def _width_changed(self, widget, _pspec):
-        # Поля, которые ставит обработчик, сами меняют ширину и вызывают этот
-        # же сигнал — повторный проход не нужен и даёт «дрожание» полей.
-        if self._adjusting or not self.get_mapped():
+    def track_scrolled(self, scrolled):
+        """Следить за шириной области редактора через её hadjustment."""
+        if self._on_width is not None and scrolled is not None:
+            scrolled.get_hadjustment().connect(
+                "notify::page-size", self._page_size_changed
+            )
+
+    def _page_size_changed(self, adjustment, _pspec):
+        width = int(round(adjustment.get_page_size()))
+        if self._adjusting or width == self._last_width or width <= 0:
             return
+        self._last_width = width
         self._adjusting = True
         try:
-            self._on_width(widget.get_width())
+            self._on_width(width)
         finally:
             self._adjusting = False
 
@@ -651,6 +661,7 @@ class NotesApplication(Adw.Application):
         self._store_handler = 0
         # Отложенное (idle) открытие первой заметки после items-changed.
         self._open_idle_source = 0
+        self._width_resync_source = 0
         # Идентификаторы GLib-источников (в C — поля guint + g_source_remove):
         # автосохранение и отложенная резервная копия заметок.
         self._autosave_source = 0
@@ -705,17 +716,6 @@ class NotesApplication(Adw.Application):
         )
         self.install_action.connect("activate", self.on_install_toggled)
         self.add_action(self.install_action)
-        # Действия меню заметки: в C это GAction "note.rename/info/delete".
-        # Цель (заметка) — поле _menu_note: меню одно на приложение, строка
-        # списка переиспользуется для разных заметок.
-        for action_name, handler in (
-            ("note.rename", self.on_note_menu_rename),
-            ("note.info", self.on_note_menu_info),
-            ("note.delete", self.on_note_menu_delete),
-        ):
-            action = Gio.SimpleAction.new(action_name, None)
-            action.connect("activate", handler)
-            self.add_action(action)
         # Только после super().__init__(): до него GObject ещё не инициализирован.
         # Повторный запуск с файлом у живого экземпляра приходит сигналом
         # `open` (remote-вызов GApplication); локальный запуск — через do_open().
@@ -1184,12 +1184,40 @@ class NotesApplication(Adw.Application):
         """
         self._shutting_down = True
         self.flush_settings()
+        # Модальные Adw.Dialog-диалоги (просмотрщик, переименование, сведения)
+        # перехватывают закрытие окна — закрываем их до окон, иначе Ctrl+Q с
+        # открытым диалогом не выходит с первого нажатия.
+        self._close_modal_dialogs()
         self._force_close = True
         for window in list(self.get_windows()):
             window.close()
         # Если окон не было (например, осталось только невидимое), закрываемся.
         if not self.get_windows():
             self.quit()
+
+    def _close_modal_dialogs(self):
+        """Закрыть модальные диалоги окна (просмотрщик, rename, сведения)."""
+        for attr in ("viewer_dialog", "rename_dialog", "info_dialog",
+                     "_save_error_dialog"):
+            dialog = getattr(self, attr, None)
+            if dialog is not None:
+                setattr(self, attr, None)
+                try:
+                    dialog.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def do_window_removed(self, window):
+        """Окно убрано из приложения (закрыто/уничтожено).
+
+        В GTK4 сигнала `destroy` у Gtk.Window при закрытии нет (он приходит
+        только при финализации), поэтому уборку делаем здесь: это
+        виртуальный метод GtkApplication `window-removed`, который срабатывает
+        при закрытии/уничтожении окна — и тогда, когда close-request не
+        вызывался (например, окно уничтожено приложением/выходом).
+        """
+        Adw.Application.do_window_removed(self, window)
+        self.on_window_destroy(window)
 
     def do_activate(self):
         if self._shutting_down:
@@ -1358,9 +1386,16 @@ class NotesApplication(Adw.Application):
                         and os.path.getmtime(destination) >= os.path.getmtime(path)):
                     continue
                 os.makedirs(info.backup_dir(), exist_ok=True)
+                # Не следуем симлинку в месте назначения: подложенный симлинк
+                # с тем же именем (например, ~/.cache/graphiten_notes/x.md →
+                # чужой файл) не должен дать перезапись цели. Пишем во
+                # временный файл рядом и заменяем атомарно (os.replace
+                # заменяет и симлинк, не трогая его цель).
+                temp = destination + ".tmp"
                 # Байт-в-байт: битая кодировка не должна мешать копии.
-                with open(path, "rb") as src, open(destination, "wb") as dst:
+                with open(path, "rb") as src, open(temp, "wb") as dst:
                     shutil.copyfileobj(src, dst)
+                os.replace(temp, destination)
             except OSError:
                 failed += 1
         if failed:
@@ -1415,6 +1450,11 @@ class NotesApplication(Adw.Application):
             self.sidebar_paned.stop_animation()
         self.flush_settings()
         if window is self.window:
+            # Виджеты окна после закрытия мертвы: не оставляем ссылки (в GTK4
+            # close() не обязан прислать destroy — сигнал Gtk.Window «destroy»
+            # при закрытии не приходит). Если окно всё же не закроется
+            # (close-request из другого пути), build_window пересоберёт всё.
+            self._reset_window_state()
             self.window = None
         return False
 
@@ -1512,6 +1552,9 @@ class NotesApplication(Adw.Application):
         if self._open_idle_source:
             GLib.source_remove(self._open_idle_source)
             self._open_idle_source = 0
+        if self._width_resync_source:
+            GLib.source_remove(self._width_resync_source)
+            self._width_resync_source = 0
         # Буфер уходит вместе с TextView (его подписки принадлежат окну).
         self.buffer = None
         # Явные присваивания (в C — последовательность `self->... = NULL`):
@@ -1545,6 +1588,7 @@ class NotesApplication(Adw.Application):
         self.rename_dialog = None
         self.info_dialog = None
         self._viewer_request = None
+        self._save_error_dialog = None
 
     def on_window_destroy(self, window):
         # Уничтожение без close-request (выход приложения, принудительный
@@ -1553,13 +1597,14 @@ class NotesApplication(Adw.Application):
         if window is self.window:
             self._reset_window_state()
             self.window = None
-            # Окно действительно ушло — флаг «закрыть без сохранения»
-            # больше не нужен (иначе он «залипал» бы на новом окне).
+            # Окно ушло — флаг «закрыть без сохранения» и «висящий» диалог
+            # ошибки больше не нужны (иначе они «залипали» бы на новом окне).
             self._force_close = False
-        elif self.window is None:
-            # destroy не главного окна (например, окна настроек) — не трогаем
-            # виджеты главного окна.
-            pass
+            self._save_error_dialog = None
+        elif window is self.prefs_window:
+            # Окно настроек ушло — ссылка не должна оставаться (иначе
+            # следующее on_preferences «present»-ит уничтоженный виджет).
+            self.prefs_window = None
 
     # ------------------------------------------------------- settings apply
 
@@ -1593,11 +1638,37 @@ class NotesApplication(Adw.Application):
         self._update_collapse_icon()
 
     def on_window_width_changed(self, window, _pspec):
-        """Ресайз окна: полная ширина панели могла измениться."""
+        """Ресайз окна: полная ширина панели могла измениться.
+
+        `notify::default-width` приходит ДО раскладки (get_width() ещё
+        старый), поэтому пересчёт с фактической шириной — в idle после
+        выделения; то же для колонки текста.
+        """
         if self.sidebar_paned is not None and window is self.window:
             self.sidebar_paned.set_window_width(window.get_width())
             self.apply_editor_width()
+            # После раскладки фактическая ширина окна может отличаться от
+            # default-width (тайл/максимизация/ограничение экрана) —
+            # пересчитать ещё раз по факту.
+            self._schedule_width_resync()
         self._update_collapse_icon()
+
+    def _schedule_width_resync(self):
+        """Отложенный пересчёт ширины после раскладки окна (один раз)."""
+        if self._width_resync_source:
+            return
+        self._width_resync_source = GLib.idle_add(self._width_resync_idle)
+
+    def _width_resync_idle(self):
+        self._width_resync_source = 0
+        if self.window is None or self.sidebar_paned is None:
+            return GLib.SOURCE_REMOVE
+        width = self.window.get_width()
+        if width > 0:
+            self.sidebar_paned.set_window_width(width)
+            self.apply_editor_width()
+        self._update_collapse_icon()
+        return GLib.SOURCE_REMOVE
 
     def on_sidebar_width_changed(self, obj, pspec):
         self.apply_sidebar_width()
@@ -1686,6 +1757,15 @@ class NotesApplication(Adw.Application):
         # ломало переключение — переключаемся от РЕАЛЬНОГО состояния.
         if self.sidebar_paned is None:
             return
+        # Перед изменением раскладки сохраняем текущую заметку: сворачивание
+        # сайдбара меняет ширину редактора, и несохранённые правки не должны
+        # зависеть от того, успели ли сработать другие действия. При ошибке
+        # записи — диалог, состояние сайдбара не меняется (как в других
+        # действиях, меняющих раскладку).
+        ok, error = self.save_current()
+        if not ok:
+            self._show_save_error(error)
+            return
         # Виден сейчас → collapsed=True (свернуть); скрыт → False (развернуть).
         self.set_setting(
             "sidebar_collapsed", self.sidebar_paned.get_reveal()
@@ -1695,22 +1775,29 @@ class NotesApplication(Adw.Application):
         )
 
     def _collapse_icon_name(self, revealed):
-        """Иконка кнопки сайдбара для состояния «развёрнут/свёрнут».
+        """Иконка кнопки сайдбара по состоянию и стороне панели.
 
-        Сначала иконочная тема: у GNOME есть `sidebar-show-symbolic`.
-        Если её нет (другая тема иконок), берём стрелку по стороне панели:
-        на правой панели стрелка зеркалится (развёрнут — вправо, свёрнут —
-        влево), на левой — наоборот.
+        В иконочной теме GNOME есть `sidebar-show-symbolic` (закрытая панель)
+        и `sidebar-show-right-symbolic` (зеркальная — для правой панели);
+        обе используются по состоянию/стороне. Если их нет — стрелка по
+        стороне: на правой панели «развёрнут» — вправо, на левой — влево.
         """
+        right_side = self.settings.sidebar_position == "right"
         display = Gdk.Display.get_default()
         if display is not None:
             try:
                 theme = Gtk.IconTheme.get_for_display(display)
-                if theme.has_icon("sidebar-show-symbolic"):
-                    return "sidebar-show-symbolic"
+                if revealed:
+                    icon = ("go-next-symbolic" if right_side
+                            else "go-previous-symbolic")
+                else:
+                    icon = "sidebar-show-symbolic"
+                    if right_side and theme.has_icon(
+                            "sidebar-show-right-symbolic"):
+                        icon = "sidebar-show-right-symbolic"
+                return icon
             except GLib.Error:
                 pass
-        right_side = self.settings.sidebar_position == "right"
         if revealed:
             return "go-next-symbolic" if right_side else "go-previous-symbolic"
         return "go-previous-symbolic" if right_side else "go-next-symbolic"
@@ -1839,6 +1926,10 @@ class NotesApplication(Adw.Application):
     # ---------------------------------------------------------------- window
 
     def build_window(self):
+        # Страховка: если окно живое, второе не создаём (иначе два главных
+        # окна и обработчики над одной моделью заметок).
+        if self.window is not None:
+            return
         # Новое окно — новый цикл закрытия: флаг «закрыть без сохранения»
         # от прошлого окна не должен действовать на него.
         self._force_close = False
@@ -1860,13 +1951,9 @@ class NotesApplication(Adw.Application):
         # (под кнопки управления окном), а во вложенном сайдбаре это даёт
         # «выступ» за левый край. Ограничиваем ширину шапки её контейнером.
         win.connect("close-request", self.on_close_request)
-        # Окно могут уничтожить и без close-request (например, при выходе
-        # приложения) — таймер анимации сайдбара тоже должен замолчать.
-        win.connect("destroy", self.on_window_destroy)
         win.connect("notify::fullscreened", self._update_window_shape)
         win.connect("notify::maximized", self._update_window_shape)
         win.connect("notify::default-width", self.on_window_width_changed)
-        win.connect("notify::width", self.on_window_width_changed)
         self.window = win
 
         self.title_label = Gtk.Label(label=info.APP_NAME, css_classes=["title-3"])
@@ -1994,7 +2081,8 @@ class NotesApplication(Adw.Application):
         empty_page = Adw.StatusPage(
             icon_name="document-new-symbolic",
             title="Пока пусто",
-            description="Создайте первую заметку кнопкой «+»",
+            description="Создайте первую заметку кнопкой «Новая заметка» "
+                        "в верхней панели (Ctrl+N)",
         )
 
         self.sidebar_stack = Gtk.Stack(
@@ -2002,6 +2090,11 @@ class NotesApplication(Adw.Application):
         )
         self.sidebar_stack.add_named(scrolled, "list")
         self.sidebar_stack.add_named(empty_page, "empty")
+        # При старте с пустой папкой on_store_changed не вызывается (стор не
+        # менялся) — показываем «Пока пусто» сразу.
+        self.sidebar_stack.set_visible_child_name(
+            "empty" if self.notes.get_n_items() == 0 else "list"
+        )
 
         sidebar_header = Adw.HeaderBar()
         sidebar_header.props.show_back_button = False
@@ -2057,6 +2150,7 @@ class NotesApplication(Adw.Application):
         self.editor_box.add_css_class(APP_CLASS_EDITOR)
         self.editor_box.append(scrolled)
         self.editor_box.append(self.status_label)
+        self.editor_box.track_scrolled(scrolled)
 
         empty_page = Adw.StatusPage(
             icon_name="document-new-symbolic",
@@ -2399,14 +2493,24 @@ class NotesApplication(Adw.Application):
         except GLib.Error as exc:
             self.toast(f"Не удалось открыть папку: {exc.message}")
 
+    # Схема URI: буквы/цифры/«+»/«-»/«.» в начале, затем «://».
+    URI_SCHEME = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+
     def open_file_external(self, target):
-        """Открыть файл/URI системным приложением по умолчанию."""
+        """Открыть файл/URI системным приложением по умолчанию.
+
+        Строка считается URI только если она похожа на URI схемой
+        (`http://…`, `file:///…`) И НЕ является существующим путём на диске:
+        файл с именем `a://b.md` (двоеточие и слэши в имени — легальны в
+        POSIX) должен открываться как файл.
+        """
         try:
-            uri = (
-                target
-                if isinstance(target, str) and "://" in target
-                else GLib.filename_to_uri(target, None)
+            is_uri = (
+                isinstance(target, str)
+                and self.URI_SCHEME.match(target) is not None
+                and not os.path.exists(target)
             )
+            uri = target if is_uri else GLib.filename_to_uri(target, None)
             Gio.AppInfo.launch_default_for_uri(uri, None)
         except GLib.Error as exc:
             self.toast(f"Не удалось открыть файл: {exc.message}")
@@ -2614,12 +2718,22 @@ class NotesApplication(Adw.Application):
             ("link", r"\[[^\]]{1,200}\]\(([^)\n]{1,300})\)", 0),
             ("italic", r"(?<!\*)\*([^*\n]{1,200})\*(?!\*)", 0),
         )
+        # Каждый apply_tag дорог (O(размер буфера)), поэтому ограничиваем
+        # СУММАРНОЕ число накладываемых тегов: иначе файл с тысячами соседних
+        # `a` даёт квадратичное время (30 КБ → 25 с) даже в пределах лимита
+        # размера. Остальные совпадения просто не подсвечиваются.
+        applied = 0
         for tag_name, pattern, flags in patterns:
             tag = tags[tag_name]
             for match in re.finditer(pattern, text, flags):
+                if applied >= info.MARKDOWN_MAX_TAGS:
+                    break
                 start = buffer.get_iter_at_offset(match.start(1))
                 end = buffer.get_iter_at_offset(match.end(1))
                 buffer.apply_tag(tag, start, end)
+                applied += 1
+            if applied >= info.MARKDOWN_MAX_TAGS:
+                break
 
     def on_prefs_key_pressed(self, controller, keyval, keycode, state):
         window = controller.get_widget()
@@ -2709,17 +2823,38 @@ class NotesApplication(Adw.Application):
 
     # ------------------------------------------------------------ note menu
     #
-    # Меню заметки — Gtk.PopoverMenu с моделью Gio.Menu: пункты ссылаются на
-    # действия `app.note.rename` / `app.note.info` / `app.note.delete`
-    # (в C — те же GAction). Меню одно на приложение, текущая заметка —
-    # поле `_menu_note` (строка списка переиспользуется для разных заметок).
+    # Меню заметки — обычный Gtk.Popover с тремя Gtk.Button («Переименовать»,
+    # «Сведения», «Удалить»). Вариант с Gtk.PopoverMenu + Gio.Menu +
+    # GAction (app.note.*) был откатан: клик по пункту такого меню
+    # активируется через action-muxer окна и в реальном окне у пользователя
+    # не открывал диалоги; прямая кнопка вызывает метод напрямую и работает
+    # всегда. Меню одно на приложение, текущая заметка — поле `_menu_note`
+    # (строка списка переиспользуется для разных заметок). В C — те же
+    # GtkButton + g_signal_connect(..., switch по идентификатору пункта).
+
+    # Идентификаторы пунктов меню (в C — enum NoteMenuItem).
+    NOTE_MENU_RENAME = 0
+    NOTE_MENU_INFO = 1
+    NOTE_MENU_DELETE = 2
+    MENU_ITEMS = (
+        ("Переименовать", NOTE_MENU_RENAME),
+        ("Сведения", NOTE_MENU_INFO),
+        ("Удалить", NOTE_MENU_DELETE),
+    )
 
     def _build_note_menu(self):
-        menu = Gio.Menu()
-        menu.append("Переименовать", "app.note.rename")
-        menu.append("Сведения", "app.note.info")
-        menu.append("Удалить", "app.note.delete")
-        popover = Gtk.PopoverMenu.new_from_model(menu)
+        popover = Gtk.Popover()
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_top(6)
+        box.set_margin_bottom(6)
+        box.set_margin_start(6)
+        box.set_margin_end(6)
+        for label, item in self.MENU_ITEMS:
+            button = Gtk.Button(label=label, css_classes=["flat"])
+            button.set_halign(Gtk.Align.FILL)
+            button.connect("clicked", self._on_note_menu_clicked, item)
+            box.append(button)
+        popover.set_child(box)
         popover.connect("closed", self._on_note_menu_closed)
         return popover
 
@@ -2734,21 +2869,23 @@ class NotesApplication(Adw.Application):
         if self.note_menu is not None:
             self.note_menu.popdown()
 
+    def _on_note_menu_clicked(self, _button, item):
+        """Клик по пункту меню: вызвать нужный метод и закрыть popover.
+
+        Ветвление явное по enum-идентификатору (без getattr/строк-имён):
+        в C — switch (item) с теми же константами NoteMenuItem.
+        """
+        if item == self.NOTE_MENU_RENAME:
+            self._menu_rename()
+        elif item == self.NOTE_MENU_INFO:
+            self._menu_info()
+        elif item == self.NOTE_MENU_DELETE:
+            self._menu_delete()
+        self._close_note_menu()
+
     def _on_note_menu_closed(self, popover):
         if popover.get_parent() is not None:
             popover.unparent()
-
-    def on_note_menu_rename(self, _action, _param):
-        self._close_note_menu()
-        self._menu_rename()
-
-    def on_note_menu_info(self, _action, _param):
-        self._close_note_menu()
-        self._menu_info()
-
-    def on_note_menu_delete(self, _action, _param):
-        self._close_note_menu()
-        self._menu_delete()
 
     def _full_first_line(self, note):
         """Полная первая непустая строка заметки (без маркера «#»).
@@ -2779,8 +2916,13 @@ class NotesApplication(Adw.Application):
         self._build_rename_dialog(note)
 
     def _build_rename_dialog(self, note):
-        """Диалог переименования: одна строка, пустой ввод не принимается."""
-        dialog = Adw.Dialog(content_width=460)
+        """Диалог переименования: одна строка, пустой ввод не принимается.
+
+        Геометрия: окно шире прежнего (460 → 520), кнопки крупнее
+        (info.DIALOG_BUTTON_WIDTH × info.DIALOG_BUTTON_HEIGHT) — им хватает места в
+        шапке и остаётся поле ввода на всю ширину тела.
+        """
+        dialog = Adw.Dialog(content_width=info.RENAME_DIALOG_WIDTH)
         dialog.set_title("Переименовать")
         self.rename_dialog = dialog
         dialog.connect("closed", self._on_rename_closed)
@@ -2799,7 +2941,7 @@ class NotesApplication(Adw.Application):
         save_button.add_css_class(APP_CLASS_DIALOG_SAVE)
         for button in (cancel_button, save_button):
             button.set_valign(Gtk.Align.CENTER)
-            button.set_size_request(DIALOG_BUTTON_WIDTH, DIALOG_BUTTON_HEIGHT)
+            button.set_size_request(info.DIALOG_BUTTON_WIDTH, info.DIALOG_BUTTON_HEIGHT)
             button.add_css_class(APP_CLASS_DIALOG_FIXED)
             button.add_css_class(APP_CLASS_DIALOG_ANIMATED)
         header.pack_start(cancel_button)
@@ -2810,10 +2952,10 @@ class NotesApplication(Adw.Application):
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         content.add_css_class(APP_CLASS_DIALOG_CONTENT)
-        content.set_margin_top(20)
-        content.set_margin_bottom(20)
-        content.set_margin_start(18)
-        content.set_margin_end(18)
+        content.set_margin_top(info.RENAME_DIALOG_PADDING_V)
+        content.set_margin_bottom(info.RENAME_DIALOG_PADDING_V)
+        content.set_margin_start(info.RENAME_DIALOG_PADDING_H)
+        content.set_margin_end(info.RENAME_DIALOG_PADDING_H)
 
         caption = Gtk.Label(
             label="Название заметки",
@@ -2891,8 +3033,9 @@ class NotesApplication(Adw.Application):
                 self.buffer.place_cursor(self.buffer.get_iter_at_offset(offset))
             finally:
                 self.loading = False
-            # Без отметки правки: текст уже совпадает с note.text.
-            note.modified = False
+        # Без сброса modified вручную: save_note сам снимает его только
+        # после успешной записи. При ошибке modified остаётся True — правка
+        # не потеряется при следующем сохранении/закрытии.
         ok, error = self.save_note(note)
         self.update_status()
         if ok:
@@ -2919,7 +3062,11 @@ class NotesApplication(Adw.Application):
             size = None
         kind = "Markdown (.md)" if note.filename.endswith(".md") else "Текст (.txt)"
 
-        dialog = Adw.Dialog(content_width=420)
+        # Размер ~1.3× прежнего (420 → 546): окно должно вмещать все строки
+        # целиком, без прокрутки. Высоту задаём по содержимому (Adw.Dialog
+        # берёт natural высоту ребёнка), поэтому ScrolledWindow здесь не нужен:
+        # его минимальная высота маленькая и обрезала строки.
+        dialog = Adw.Dialog(content_width=info.INFO_DIALOG_WIDTH)
         dialog.set_title("Сведения о заметке")
         self.info_dialog = dialog
         dialog.connect("closed", self._on_info_closed)
@@ -2949,11 +3096,10 @@ class NotesApplication(Adw.Application):
 
         page = Adw.PreferencesPage(title="Сведения")
         page.add(group)
-        scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
-        scrolled.set_child(page)
         toolbar = Adw.ToolbarView()
         toolbar.add_top_bar(header)
-        toolbar.set_content(scrolled)
+        # Без ScrolledWindow: все строки помещаются в окне целиком.
+        toolbar.set_content(page)
         dialog.set_child(toolbar)
         return dialog
 
@@ -2969,9 +3115,21 @@ class NotesApplication(Adw.Application):
         return f"{size} {word}"
 
     def _info_row(self, title, value, copyable=False):
-        """Строка «Сведения»: подпись слева, значение справа (или копированием)."""
-        row = Adw.ActionRow(title=title, subtitle=value)
+        """Строка «Сведения»: подпись слева, значение справа (или копированием).
+
+        Длинные значения (путь, имя файла) показываем усечёнными
+        (`INFO_VALUE_CHARS`, с многоточием) и с полным текстом в тултипе:
+        иначе при длинном пути/имени строка переносится на несколько строк,
+        окно растёт и при маленьком окне Adw.Dialog обрезает нижние строки
+        (прокрутки намеренно нет). Копируется всегда ПОЛНОЕ значение.
+        """
+        shown = value
+        if len(value) > info.INFO_VALUE_CHARS:
+            shown = _ellipsize(value, info.INFO_VALUE_CHARS)
+        row = Adw.ActionRow(title=title, subtitle=shown)
         row.set_subtitle_selectable(True)
+        if shown != value:
+            row.set_tooltip_text(value)
         if copyable:
             button = Gtk.Button(
                 icon_name="edit-copy-symbolic",

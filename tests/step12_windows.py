@@ -214,10 +214,10 @@ def main():
         entry.select_region(0, 0)
         save_b = find_widget(dlg, "Button", label="Сохранить")
         cancel_b = find_widget(dlg, "Button", label="Отмена")
-        check(f"2[{theme}] кнопки Отмена/Сохранить на месте, геометрия 96×28 сохранена",
+        check(f"2[{theme}] кнопки Отмена/Сохранить на месте, геометрия 112×36 сохранена",
               save_b is not None and cancel_b is not None
-              and tuple(save_b.get_size_request()) == (96, 28)
-              and tuple(cancel_b.get_size_request()) == (96, 28),
+              and tuple(save_b.get_size_request()) == (info.DIALOG_BUTTON_WIDTH, info.DIALOG_BUTTON_HEIGHT)
+              and tuple(cancel_b.get_size_request()) == (info.DIALOG_BUTTON_WIDTH, info.DIALOG_BUTTON_HEIGHT),
               f"{save_b.get_size_request() if save_b else None}")
         check(f"2[{theme}] «Сохранить» активна при непустом вводе", save_b.get_sensitive() is True)
         # пустой ввод → кнопка неактивна
@@ -327,9 +327,14 @@ def main():
         check(f"3[{theme}] Размер = N байт(а) со склонением (= {expected_size})",
               by_title["Размер"].get_subtitle() == expected_size,
               f"{by_title['Размер'].get_subtitle()!r} != {expected_size!r}")
-        check(f"3[{theme}] Путь = полный путь к файлу",
-              by_title["Путь"].get_subtitle() == os.path.join(info.notes_dir(), n.filename),
-              by_title["Путь"].get_subtitle())
+        full_path = os.path.join(info.notes_dir(), n.filename)
+        # длинный путь показывается усечённым (INFO_VALUE_CHARS), полный — в тултипе
+        shown_path = by_title["Путь"].get_subtitle()
+        expected_shown = full_path if len(full_path) <= info.INFO_VALUE_CHARS else M._ellipsize(full_path, info.INFO_VALUE_CHARS)
+        check(f"3[{theme}] Путь = путь к файлу (длинный усечён; полный в тултипе)",
+              shown_path == expected_shown
+              and (shown_path == full_path or by_title["Путь"].get_tooltip_text() == full_path),
+              f"{shown_path!r} expected={expected_shown!r}")
         # копирование имени файла
         copy_btn = find_widget(dlg, "Button")
         copy_buttons = [b for b in walk(dlg) if type(b).__name__ == "Button" and b.get_icon_name() == "edit-copy-symbolic"]

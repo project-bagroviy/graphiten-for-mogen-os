@@ -215,7 +215,12 @@ def main():
     os.makedirs(notes, exist_ok=True)
 
     # --- 8. request_quit при ошибке: не выходит
-    app.window = win
+    # Окно закрыто (close-request сбросил ссылки на его виджеты) — собираем
+    # новое, как do_activate при следующей активации.
+    app.build_window()
+    win = app.window
+    win.set_default_size(1000, 640)
+    win.set_visible(False); win.present(); run_loop(30); win.set_visible(False); run_loop(80)
     app._force_close = False
     d2 = M.Note("e.md", "E")
     app.notes.remove_all()

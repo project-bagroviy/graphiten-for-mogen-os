@@ -201,8 +201,8 @@ def main():
           f"visible={win.get_visible()} mapped={win.get_mapped()}")
 
     src = open(os.path.join(os.environ.get("GRAPHITEN_TEST_SRC") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src"), "main.py"), encoding="utf-8").read()
-    check("connect('destroy') есть в build_window",
-          'win.connect("destroy", self.on_window_destroy)' in src)
+    check("окно убирается из приложения через do_window_removed (destroy у Gtk.Window в GTK4 не приходит)",
+          "def do_window_removed" in src and "Adw.Application.do_window_removed(self, window)" in src)
     check("в SidebarSplit нет старой механики 'пола' (_floor_cache/_min_sidebar_width/_settle/_finish_)",
           "_floor_cache" not in src and "_min_sidebar_width" not in src
           and "_settle(" not in src and "_finish_expand" not in src)
