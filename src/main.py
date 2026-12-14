@@ -1237,7 +1237,9 @@ class NotesApplication(Adw.Application):
         scrolled = Gtk.ScrolledWindow(
             vexpand=True, hscrollbar_policy=Gtk.PolicyType.NEVER
         )
-        scrolled.set_margin_top(4)
+        # Верхний отступ не нужен: тело списка начинается сразу под шапкой
+        # («Мои заметки»). Раньше margin_top(4) давал горизонтальную полосу
+        # фона, наезжавшую на нижний край шапки.
         scrolled.set_margin_start(4)
         scrolled.set_margin_end(4)
         scrolled.set_child(list_view)
