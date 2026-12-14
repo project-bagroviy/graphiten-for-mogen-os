@@ -7,6 +7,8 @@
 
 Записи идут в хронологическом порядке, сверху — новые.
 
+- 2026-12-14 15:15 | code-auditor | шаг 3 (HANDLES_OPEN + do_open + _on_open_signal + _apply_window_state + Gio.File→путь) проверен на broadway (headless) — ок; remote open не проверялся (изоляция bus); замечание: docstring: open эмитится ДО do_open, а не после | коммит ещё не сделан
+- 2026-12-14 15:03 | coordinator | rename_note: курсор через TextIter (A2, падение при переименовании); JOURNAL.md в репозитории | ca6169a
 - 2026-12-14 15:05 | code-auditor | шаг 2 (rename_note TextIter + диалог переименования) проверен на broadway (headless) — ок; замечания: лишний connect("map") (в Adw.Dialog сигнала map нет), пустой ввод закрывает диалог молча (шаг 11) | коммит ещё не сделан
 - 2026-12-14 14:55 | coordinator | анимация сайдбара: сплошная кривая, кэш пола, остановка при закрытии окна; .gitignore для deb | b35c14c
 - 2026-12-14 13:03 | lead | сворачивание сайдбара: контент растёт на всю ширину (collapsed+show_content) | f164e5e

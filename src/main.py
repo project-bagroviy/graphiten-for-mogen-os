@@ -640,8 +640,10 @@ class NotesApplication(Adw.Application):
             if unique
             else Gio.ApplicationFlags.NON_UNIQUE
         )
-        # Запуск `graphiten file.md` открывает файл в просмотрщике
-        # (HANDLES_OPEN + do_open).
+        # Запуск `graphiten file.md` (и `Exec=graphiten %U` в ярлыке)
+        # открывает файл в просмотрщике: Gio передаёт файлы в do_open()
+        # (локальный запуск) или сигналом `open` (повторный запуск).
+        flags |= Gio.ApplicationFlags.HANDLES_OPEN
         super().__init__(application_id=info.APP_ID, flags=flags)
         self.settings = Settings()
         self.themes = ThemeManager()
@@ -725,8 +727,9 @@ class NotesApplication(Adw.Application):
         self.install_action.connect("activate", self.on_install_toggled)
         self.add_action(self.install_action)
         # Только после super().__init__(): до него GObject ещё не инициализирован.
-        # Подписка на `open` нужна для повторного вызова у живого экземпляра;
-        # файлы при старте приходят через do_open().
+        # Повторный запуск с файлом у живого экземпляра приходит сигналом
+        # `open` (remote-вызов GApplication); локальный запуск — через do_open().
+        self.connect("open", self._on_open_signal)
 
     # ---------------------------------------------------------------- actions
 
@@ -869,31 +872,54 @@ class NotesApplication(Adw.Application):
                 chosen = dlg.open_finish(result)
             except GLib.Error:
                 return
-            if chosen is not None and chosen.get_path():
-                self.open_file_in_viewer(chosen.get_path())
+            if chosen is not None:
+                self.open_file_in_viewer(chosen)
 
         dialog.open(self.window, None, on_chosen)
 
     def do_open(self, files, n_files, hint):
-        """Файлы из командной строки (`graphiten file.md`)."""
+        """Файлы из командной строки (`graphiten file.md`, `%U` в ярлыке).
+
+        С HANDLES_OPEN при запуске с файлами GApplication не вызывает
+        do_activate(): окно (тема, ширина сайдбара, раскладка, последняя
+        заметка) должно быть готово здесь же, иначе оно останется
+        непоказанным и неоформленным. Возвращаем True — успех.
+        """
+        files = list(files)[:n_files]
         if self.window is None:
             self.build_window()
+        # do_activate() не должен пересоздавать окно/переоткрывать заметку,
+        # если активация придёт позже (клик по иконке у живого экземпляра).
         self._launch_files = True
-        self.on_open(self, files, hint)
+        self._apply_window_state()
+        self._open_files(files)
+        return True
 
-    def on_open(self, *args):
-        # GIO в разных версиях передаёт в `open` разное число аргументов
-        # (файлы — второй); лишние не нужны и не должны ронять обработчик.
-        files = args[1] if len(args) > 1 else []
-        self.save_current()
-        if not files:
+    def _on_open_signal(self, _app, files, n_files, _hint):
+        """Файлы у живого экземпляра (повторный запуск, remote `open`).
+
+        Сигнал `open` эмитится и при локальном запуске — ДО do_open():
+        файлы там откроет do_open(), поэтому здесь только remote-случай
+        (get_is_remote()). Окно к приходу remote-сигнала уже создано;
+        без окна показать файл не над чем.
+        """
+        if not self.get_is_remote():
             return
-        if self.window is not None:
-            # Редактор показываем сразу: просмотрщик — отдельный диалог над
-            # ним. Окно ещё не отрисовано, но файл открывается без ожидания.
+        if self.window is None:
+            return
+        self._open_files(list(files)[:n_files])
+
+    def _open_files(self, files):
+        """Показать главное окно и открыть файлы в просмотрщике.
+
+        Файлы приходят как Gio.File (из GIO) или строка-путь; нормализация —
+        в open_file_in_viewer().
+        """
+        self.save_current()
+        if self.window is not None and not self.window.get_visible():
             self.window.present()
-        for path in files:
-            self.open_file_in_viewer(path)
+        for file in files:
+            self.open_file_in_viewer(file)
 
     def on_preferences(self, action, param):
         if self.prefs_window is None:
@@ -999,12 +1025,22 @@ class NotesApplication(Adw.Application):
     def do_activate(self):
         if self._shutting_down:
             return
-        # Уже обработано в do_open() для запуска с файлами: второй проход
-        # пересоздал бы окно и заново открыл последнюю заметку.
+        # Окно уже подготовлено do_open() (запуск с файлами): активация
+        # приходит позже (клик по иконке) — только показать его.
         if self._launch_files:
+            if self.window is not None and not self.window.get_visible():
+                self.window.present()
             return
         if self.window is None:
             self.build_window()
+        self._apply_window_state()
+
+    def _apply_window_state(self):
+        """Мгновенно применить тему, раскладку, сайдбар и последнюю заметку.
+
+        Общий путь для do_activate() и do_open(): при запуске с файлами
+        do_activate() не вызывается, а окно должно быть оформлено так же.
+        """
         if not self.window.get_visible():
             self.window.present()
         self.themes.apply(
@@ -1944,26 +1980,53 @@ class NotesApplication(Adw.Application):
         except GLib.Error as exc:
             self.toast(f"Не удалось открыть папку: {exc.message}")
 
-    def open_file_external(self, file_path):
-        """Open a file with the default application."""
+    def open_file_external(self, target):
+        """Открыть файл/URI системным приложением по умолчанию."""
         try:
-            Gio.AppInfo.launch_default_for_uri(
-                GLib.filename_to_uri(file_path, None), None
+            uri = (
+                target
+                if isinstance(target, str) and "://" in target
+                else GLib.filename_to_uri(target, None)
             )
+            Gio.AppInfo.launch_default_for_uri(uri, None)
         except GLib.Error as exc:
             self.toast(f"Не удалось открыть файл: {exc.message}")
 
-    def open_file_in_viewer(self, file_path):
+    @staticmethod
+    def _file_path(source):
+        """Путь файла из Gio.File / URI (`file:///…`) / строки-пути.
+
+        Возвращает None для не-локальных файлов (gvfs и т.п.): их путь не
+        отображается в файловую систему, но URI эквивалентен.
+        """
+        if isinstance(source, Gio.File):
+            return source.get_path()
+        if isinstance(source, str) and source.startswith("file://"):
+            return Gio.File.new_for_uri(source).get_path()
+        return source
+
+    def open_file_in_viewer(self, source):
         """Открыть файл: текст/код — во встроенном просмотрщике, остальное —
-        системным приложением."""
+        системным приложением. Принимает Gio.File (из GIO) или путь."""
         # Модальный просмотрщик забирает фокус у редактора: сохраняем заметку
         # до открытия, чтобы правки не ждали таймера автосохранения.
         self.save_current()
-        ext = os.path.splitext(file_path)[1].lower()
+        path = self._file_path(source)
+        if path is None:
+            uri = source.get_uri() if isinstance(source, Gio.File) else None
+            if uri:
+                self.open_file_external(uri)
+            else:
+                self.toast("Не удалось открыть файл")
+            return
+        if not os.path.isfile(path):
+            self.toast(f"Файл не найден: {os.path.basename(path)}")
+            return
+        ext = os.path.splitext(path)[1].lower()
         if ext in TEXT_VIEWER_EXTS:
-            self.open_text_file_viewer(file_path)
+            self.open_text_file_viewer(path)
         else:
-            self.open_file_external(file_path)
+            self.open_file_external(path)
 
     def open_text_file_viewer(self, file_path):
         """Только чтение, с базовой разметкой Markdown и моноширинным шрифтом
