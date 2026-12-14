@@ -107,7 +107,9 @@ ANIM_DURATION_FACTOR = 1.5
 # vblank), но он лишь ускоряет кадры — повтор в том же кадре безопасен.
 # 16 мс вместо 15: таймер больше не «бежит впереди» 60-Гц сетки.
 ANIM_FRAME_MS = 16
-# Поля текста редактора: внутренние (между текстом и краем) и внешние.
+# Поля текста редактора: внутренние (между текстом и краем колонки) и
+# внешние — вертикальные (сверху/снизу от края окна; по бокам внешних полей
+# нет: скроллбар и счётчик должны оставаться у самого правого края окна).
 EDITOR_MARGIN_INNER = 12
 EDITOR_MARGIN_OUTER = 8
 # Поля текста во встроенном просмотрщике файлов.
@@ -2954,25 +2956,41 @@ class NotesApplication(Adw.Application):
         ))
 
     def set_editor_margin(self, margin):
+        """Поля КОЛОНКИ текста (слева/справа от текста, внутри окна редактора).
+
+        Ставятся margin'ами TextView (`set_left_margin`/`set_right_margin`),
+        а не контейнера: рамка редактора остаётся на всю ширину, скроллбар и
+        счётчик — у правого края окна и не двигаются с колонкой.
+        """
         if margin != self._editor_margin:
             self._editor_margin = margin
-            self.editor_box.set_margin_start(margin)
-            self.editor_box.set_margin_end(margin)
+            self.apply_editor_text_margins()
+
+    def apply_editor_text_margins(self):
+        """Собрать поля TextView из колонки + внутренних/внешних отступов.
+
+        Единая точка: поля колонки (`_editor_margin`), внутренний отступ
+        текста (EDITOR_MARGIN_INNER, настройка «Отступы») и внешний
+        (EDITOR_MARGIN_OUTER — вертикальные поля от края окна; по бокам он не
+        нужен, иначе скроллбар отъедет от правого края).
+        """
+        if self.text_view is None:
+            return
+        inner = EDITOR_MARGIN_INNER if self.settings.editor_margins else 0
+        outer = EDITOR_MARGIN_OUTER if self.settings.editor_margins else 0
+        column = max(0, self._editor_margin)
+        self.text_view.set_left_margin(column + inner)
+        self.text_view.set_right_margin(column + inner)
+        self.text_view.set_top_margin(inner + outer)
+        self.text_view.set_bottom_margin(inner + outer)
 
     def apply_editor_margins(self):
         if self.text_view is None or self.editor_box is None:
             return
-        inner = EDITOR_MARGIN_INNER if self.settings.editor_margins else 0
-        outer = EDITOR_MARGIN_OUTER if self.settings.editor_margins else 0
-        self.text_view.set_top_margin(inner)
-        self.text_view.set_bottom_margin(inner)
-        self.text_view.set_left_margin(inner)
-        self.text_view.set_right_margin(inner)
-        self.editor_box.set_margin_top(outer)
-        self.editor_box.set_margin_bottom(outer)
         # Поля по бокам считаются от отступов: без пересчёта пресет ширины
         # оставался бы посчитанным для старого режима отступов.
         self.apply_editor_width()
+        self.apply_editor_text_margins()
 
     def toast(self, text):
         if self.toast_overlay is not None:
@@ -3234,16 +3252,29 @@ class NotesApplication(Adw.Application):
         scroll_controller.connect("scroll", self.on_text_scroll)
         self.text_view.add_controller(scroll_controller)
 
+        # Прокрутка: вертикальный скроллбар — всегда у правого края области
+        # редактора (и окна), горизонтальный не нужен (перенос слов). Полоса
+        # показывается только когда есть что прокручивать (AUTOMATIC), а
+        # overlay-индикатор (режим по умолчанию в GTK4) не отнимает ширину
+        # текста при появлении/исчезновении.
         scrolled = Gtk.ScrolledWindow(vexpand=True, hexpand=True)
+        scrolled.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
         scrolled.set_child(self.text_view)
 
+        # Счётчик — внизу СПРАВА у правого края области редактора (не внутри
+        # колонки текста): он вне прокручиваемой области и не зависит от
+        # ширины колонки/пресета.
         self.status_label = Gtk.Label(
-            xalign=1.0, css_classes=["dim-label", "caption"]
+            xalign=1.0, halign=Gtk.Align.END,
+            css_classes=["dim-label", "caption"],
         )
         self.status_label.set_margin_top(2)
         self.status_label.set_margin_bottom(4)
-        self.status_label.set_margin_end(8)
+        self.status_label.set_margin_end(10)
 
+        # Внешняя «рамка» редактора — на всю ширину (без полей колонки):
+        # поля колонки ставятся полям ТЕКСТА (text_view), поэтому и скроллбар,
+        # и счётчик остаются у правого края окна при любом пресете ширины.
         self.editor_box = EditorPane(on_width=self.on_editor_allocated)
         self.editor_box.add_css_class(APP_CLASS_EDITOR)
         self.editor_box.append(scrolled)

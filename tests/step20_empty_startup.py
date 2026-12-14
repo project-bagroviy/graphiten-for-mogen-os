@@ -122,9 +122,14 @@ def main():
     app.set_setting("sidebar_collapsed", True)
     app.apply_collapsed(animate=False)
     pump(200)
-    check("8 после сворачивания сайдбара поле колонки пересчитано (narrow → margin > 0)",
-          app._editor_margin > 0 and app.editor_box.get_margin_start() == app._editor_margin,
-          f"_editor_margin={app._editor_margin} margin_start={app.editor_box.get_margin_start()}")
+    # Поля КОЛОНКИ — у TextView (слева/справа); рамка редактора остаётся на
+    # всю ширину (скроллбар/счётчик у правого края окна).
+    check("8 после сворачивания сайдбара поле колонки пересчитано (narrow → text left margin > inner)",
+          app._editor_margin > 0
+          and app.text_view.get_left_margin() == app._editor_margin + info.EDITOR_MARGIN_INNER
+          and app.text_view.get_right_margin() == app._editor_margin + info.EDITOR_MARGIN_INNER
+          and app.editor_box.get_margin_start() == 0,
+          f"_editor_margin={app._editor_margin} left={app.text_view.get_left_margin()} frame_margin={app.editor_box.get_margin_start()}")
     win.set_visible(False)
     pump(80)
     fails = [r for r in RESULTS if not r[1]]
