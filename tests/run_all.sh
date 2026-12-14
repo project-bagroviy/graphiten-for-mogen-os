@@ -16,6 +16,7 @@ FILTER="${1:-}"
 WORK="$(mktemp -d /tmp/graphiten-tests.XXXXXX)" || exit 1
 cleanup() {
     [ -n "${BROADWAY_PID:-}" ] && kill "$BROADWAY_PID" 2>/dev/null
+    [ -n "${BROADWAY_PID:-}" ] && wait "$BROADWAY_PID" 2>/dev/null
     rm -rf "$WORK"
 }
 trap cleanup EXIT
