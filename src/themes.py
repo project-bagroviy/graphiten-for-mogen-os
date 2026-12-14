@@ -274,10 +274,7 @@ def palette_css(palette):
         (".app-sidebar row:hover:not(:selected) {{ background-color: {hover}; }}", ("hover",)),
         # Текст и служебные подписи.
         (".note-title {{ color: {fg}; }}", ("fg",)),
-        (".note-snippet, .app-status {{ color: {dim_fg}; }}", ("dim_fg",)),
-        # Кнопки с акцентной заливкой.
-        (".app-proposed-action {{ background-color: {accent}; color: {accent_fg}; }}",
-         ("accent", "accent_fg")),
+        (".note-snippet {{ color: {dim_fg}; }}", ("dim_fg",)),
         # Справочные элементы диалогов (листы libadwaita) — на системной палитре.
         (".app-reference, .app-reference textview {{ background-color: {editor_bg}; color: {fg}; }}",
          ("editor_bg", "fg")),

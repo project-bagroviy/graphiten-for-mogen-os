@@ -23,20 +23,18 @@ from gi.repository import Adw, Gdk, Gio, GLib, GObject, Gtk, Pango, PangoCairo
 
 import info
 import installer
-from settings import (  # noqa: F401
+from settings import (
     ANIMATION_MAX,
     ANIMATION_MIN,
     DEFAULTS,
     FONT_MAX,
     FONT_MIN,
-    SIDEBAR_MAX,
-    SIDEBAR_MIN,
     Settings,
     choices_for,
     list_fonts,
     spec_for,
 )
-from themes import THEMES, THEME_ORDER, ThemeManager, line_highlight_rgba
+from themes import ThemeManager, line_highlight_rgba
 
 
 # CSS-классы интерфейса. В C — #define или enum; CSS в themes.py ссылается
@@ -50,7 +48,6 @@ APP_CLASS_PREFS_WINDOW = "prefs-window"
 APP_CLASS_REFERENCE = "app-reference"
 APP_CLASS_MONO = "app-mono"
 # Классы диалога переименования (стили — в BASE_CSS, themes.py).
-APP_CLASS_DIALOG_ROOT = "dialog-root"
 APP_CLASS_DIALOG_CONTENT = "dialog-content"
 APP_CLASS_DIALOG_ENTRY = "dialog-entry"
 APP_CLASS_DIALOG_FIXED = "dialog-fixed"
@@ -255,14 +252,6 @@ class SidebarSplit:
         if not self._animating:
             self.widget.props.max_sidebar_width = self._sidebar_width
         self.widget.props.sidebar_width_fraction = info.SIDEBAR_WIDTH_FRACTION
-
-    def get_displayed_width(self, window_width=0):
-        width = self._sidebar_width
-        if window_width <= 0 and self.widget.get_root() is not None:
-            window_width = self.widget.get_root().get_width()
-        if window_width <= 0:
-            return width
-        return min(width, max(0, window_width - info.SIDEBAR_MIN_GAP))
 
     # ---------------------------------------------------------- сворачивание
 
@@ -544,20 +533,6 @@ class SidebarSplit:
             return True
 
         self._anim_source = GLib.timeout_add(info.ANIM_FRAME_MS, step)
-
-    def is_collapsed(self):
-        return self.widget.props.collapsed
-
-    # Удобные прокси, чтобы остальной код не знал про композицию.
-    def set_css_classes(self, classes):
-        self.widget.set_css_classes(classes)
-
-    def add_css_class(self, name):
-        self.widget.add_css_class(name)
-
-    def get_first_child(self):
-        return self.widget.get_first_child()
-
 
 class NoteRow(Gtk.Box):
     """Строка списка заметок.
@@ -989,14 +964,18 @@ class NotesApplication(Adw.Application):
 
         Сигнал `open` эмитится и при локальном запуске — ДО do_open():
         файлы там откроет do_open(), поэтому здесь только remote-случай
-        (get_is_remote()). Окно к приходу remote-сигнала уже создано;
-        без окна показать файл не над чем.
+        (get_is_remote()). К этому моменту главное окно могло быть уже
+        закрыто (приложение живёт, пока открыто окно настроек) — тогда
+        пересоздаём окно так же, как do_open(), иначе файл терялся бы молча.
         """
         if not self.get_is_remote():
             return
+        files = list(files)[:n_files]
         if self.window is None:
-            return
-        self._open_files(list(files)[:n_files])
+            self.build_window()
+            self._launch_files = True
+            self._apply_window_state()
+        self._open_files(files)
 
     def _open_files(self, files):
         """Показать главное окно и открыть файлы в просмотрщике.
@@ -1186,6 +1165,8 @@ class NotesApplication(Adw.Application):
         Общий путь для do_activate() и do_open(): при запуске с файлами
         do_activate() не вызывается, а окно должно быть оформлено так же.
         """
+        if self.window is None:
+            return
         if not self.window.get_visible():
             self.window.present()
         self.themes.apply(
@@ -1476,6 +1457,7 @@ class NotesApplication(Adw.Application):
         if self.sidebar_paned is not None:
             self.sidebar_paned.invalidate_floor()
         self.apply_sidebar_position()
+        self._update_collapse_icon()
 
     def on_sidebar_width_changed(self, obj, pspec):
         self.apply_sidebar_width()
@@ -1554,33 +1536,36 @@ class NotesApplication(Adw.Application):
             self.settings.sidebar_animation_duration
         )
 
-    def _collapse_icon(self):
-        """Возвращает реально существующую в теме иконку для кнопки сайдбара."""
-        try:
-            theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
-            for name in ("sidebar-show-symbolic", "go-previous-symbolic",
-                         "go-next-symbolic"):
-                if theme.has_icon(name):
-                    return name
-        except Exception:
-            pass
-        return "go-previous-symbolic"
+    def _collapse_icon_name(self, revealed):
+        """Иконка кнопки сайдбара для состояния «развёрнут/свёрнут».
+
+        Сначала иконочная тема: у GNOME есть `sidebar-show-symbolic`.
+        Если её нет (другая тема иконок), берём стрелку по стороне панели:
+        на правой панели стрелка зеркалится (развёрнут — вправо, свёрнут —
+        влево), на левой — наоборот.
+        """
+        display = Gdk.Display.get_default()
+        if display is not None:
+            try:
+                theme = Gtk.IconTheme.get_for_display(display)
+                if theme.has_icon("sidebar-show-symbolic"):
+                    return "sidebar-show-symbolic"
+            except GLib.Error:
+                pass
+        right_side = self.settings.sidebar_position == "right"
+        if revealed:
+            return "go-next-symbolic" if right_side else "go-previous-symbolic"
+        return "go-previous-symbolic" if right_side else "go-next-symbolic"
 
     def _update_collapse_icon(self):
         if self.collapse_button is None:
             return
-        try:
-            theme = Gtk.IconTheme.get_for_display(Gdk.Display.get_default())
-            if theme.has_icon("sidebar-show-symbolic"):
-                self.collapse_button.set_icon_name("sidebar-show-symbolic")
-                return
-        except Exception:
-            pass
-        self.collapse_button.set_icon_name(
-            "go-next-symbolic"
-            if self.settings.sidebar_collapsed
-            else "go-previous-symbolic"
+        revealed = (
+            self.sidebar_paned.get_reveal()
+            if self.sidebar_paned is not None
+            else not self.settings.sidebar_collapsed
         )
+        self.collapse_button.set_icon_name(self._collapse_icon_name(revealed))
 
     def apply_collapsed(self, animate=True):
         if self.sidebar_paned is None:
@@ -1765,7 +1750,9 @@ class NotesApplication(Adw.Application):
 
         # Единственная кнопка сворачивания/разворачивания — слева в шапке окна.
         self.collapse_button = Gtk.Button(
-            icon_name=self._collapse_icon(),
+            icon_name=self._collapse_icon_name(
+                not self.settings.sidebar_collapsed
+            ),
             tooltip_text="Показать/скрыть список заметок",
             action_name="app.toggle-sidebar",
         )
@@ -2618,7 +2605,6 @@ class NotesApplication(Adw.Application):
         header.pack_end(save_button)
 
         toolbar = Adw.ToolbarView()
-        toolbar.add_css_class(APP_CLASS_DIALOG_ROOT)
         toolbar.add_top_bar(header)
 
         content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
