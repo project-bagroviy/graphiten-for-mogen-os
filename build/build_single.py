@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+from functools import partial
 import shlex
 import shutil
 import subprocess

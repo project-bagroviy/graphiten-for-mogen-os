@@ -2,6 +2,28 @@
 
 ## 1.2.3
 
+**Готовность к C по замечаниям приёмки-3 (Б5)**
+- `settings`: int-идентификаторы настроек `SETTING_*` (enum `SettingId`) +
+  `SETTING_FIELDS` (порядок = порядок `SETTING_SPECS`), `field_name()`;
+  `spec_for`/`choices_for`/`coerce` принимают id или имя. В main.py id
+  передаются в сигналы (`on_choice_row_changed`, `on_spin_changed`), в
+  `_spin`/`_combo_row` и в `set_setting` (принимает и id, и строку-имя — для
+  совместимости тестов; внутри всегда имя поля GObject).
+- Лямбды в `connect` заменены методами (`on_fullscreen_clicked`,
+  `on_fullscreen_icon_changed`, `on_title_clicked`, `_on_dialog_close_clicked`);
+  вложенные `def` — методами/`functools.partial` (как user_data в C):
+  `_on_save_as_ready`, `_on_open_file_chosen`, `on_prefs_fullscreen_clicked`,
+  `on_prefs_fullscreened`, `_on_load_contents_ready`, `_markdown_tag`,
+  `_on_rename_text_changed`, `_on_rename_save_clicked`.
+- Узкие исключения: `_trust_desktop_file` (`GLib.Error`), `remove_tick_callback`
+  (guard по `get_root()`), `_close_modal_dialogs` — явные поля и вызовы
+  `close()` без `getattr`/`except Exception`.
+- `fullscreen_button`/`prefs_fullscreen_button` — поля приложения и сброс в
+  `_reset_window_state`/`on_window_destroy`/`on_prefs_close`; у `EditorPane` и
+  `SidebarSplit` убраны `**kwargs`.
+- Тест `tests/step24_datafixes.py` дополнен C-проверками (SettingId, order,
+  set_setting id/строка, сброс кнопок) — 30/30.
+
 **Качество кода по замечаниям приёмки-3 (Б4)**
 - Мёртвые ветки удалены: дублирующая ветка `SidebarSplit.get_reveal()`
   (намерение `_want_revealed` — единый источник), неиспользуемые

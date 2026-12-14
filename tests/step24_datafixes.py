@@ -454,6 +454,36 @@ def main():
           f"win={app.window} windows={len(app.get_windows())}")
     app._shutting_down = False
 
+    # ---------- Б5: C-чистка — SettingId (int-константы) и сбросы ----------
+    import settings as S
+    check("C1 SettingId: SETTING_THEME=0 → field_name 'theme'; spec_for(id) находит поле",
+          S.SETTING_THEME == 0 and S.field_name(S.SETTING_THEME) == "theme"
+          and S.spec_for(S.SETTING_FONT_SIZE)["field"] == "font_size"
+          and S.spec_for("theme")["field"] == "theme")
+    check("C2 SETTING_FIELDS в том же порядке, что SETTING_SPECS",
+          tuple(spec["field"] for spec in S.SETTING_SPECS) == tuple(S.SETTING_FIELDS))
+    # Второй NotesApplication в том же процессе нельзя (один APP_ID/D-Bus) —
+    # используем текущий экземпляр с новым окном.
+    app.toast = lambda text: None
+    app.build_window()
+    w2 = app.window
+    w2.set_default_size(900, 600)
+    app.settings.font_size = 13
+    app.set_setting(S.SETTING_FONT_SIZE, 15)
+    pump(30)
+    check("C3 set_setting(int-id) меняет настройку (font_size 15)",
+          app.settings.font_size == 15, str(app.settings.font_size))
+    app.set_setting("font_size", 14)
+    pump(30)
+    check("C4 set_setting строка-имя тоже работает (совместимость тестов)", app.settings.font_size == 14)
+    check("C5 fullscreen_button есть и сбрасывается в _reset_window_state",
+          app.fullscreen_button is not None)
+    app._reset_window_state()
+    check("C6 _reset_window_state сбрасывает fullscreen_button/prefs_fullscreen_button",
+          app.fullscreen_button is None and app.prefs_fullscreen_button is None)
+    app.on_close_request(w2)
+    pump(30)
+
     # ---------- уборка ----------
     win = app.window
     if win is not None:

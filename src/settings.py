@@ -45,6 +45,31 @@ CHOICES = {
     "editor_width": (("narrow", "Узкая"), ("medium", "Средняя"), ("wide", "Широкая")),
 }
 
+# Идентификаторы настроек (в C — enum SettingId): int-константы для передачи
+# в сигналы (userdata) и в set_setting/спецификации, без строк-ключей в коде.
+# Строковое имя поля ("theme", ...) остаётся только именем в JSON.
+SETTING_THEME = 0
+SETTING_FONT_FAMILY = 1
+SETTING_FONT_SIZE = 2
+SETTING_SIDEBAR_POSITION = 3
+SETTING_SIDEBAR_WIDTH = 4
+SETTING_SIDEBAR_COLLAPSED = 5
+SETTING_SIDEBAR_ANIMATION_DURATION = 6
+SETTING_DETACH_SETTINGS_WINDOW = 7
+SETTING_LAST_NOTE = 8
+SETTING_SHOW_TOOLBAR = 9
+SETTING_TOOLBAR_SIZE = 10
+SETTING_EDITOR_WIDTH = 11
+SETTING_EDITOR_MARGINS = 12
+SETTING_HIGHLIGHT_CURRENT_LINE = 13
+# Порядок id == порядок SETTING_SPECS (id → имя поля).
+SETTING_FIELDS = (
+    "theme", "font_family", "font_size", "sidebar_position", "sidebar_width",
+    "sidebar_collapsed", "sidebar_animation_duration",
+    "detach_settings_window", "last_note", "show_toolbar", "toolbar_size",
+    "editor_width", "editor_margins", "highlight_current_line",
+)
+
 # Описание полей. `range` обязателен для int, `choices` — для полей с CHOICES,
 # `step` — шаг спин-кнопки (для int).
 SETTING_SPECS = (
@@ -68,9 +93,18 @@ DEFAULTS = {spec["field"]: spec["default"] for spec in SETTING_SPECS}
 SETTINGS_PATH = settings_path()
 
 
+def field_name(field):
+    """Имя поля из счёта/строки: int-id (enum SettingId) → строковое имя."""
+    if isinstance(field, int) and 0 <= field < len(SETTING_FIELDS):
+        return SETTING_FIELDS[field]
+    return field
+
+
 def spec_for(field):
+    """Спецификация поля по имя-строке или int-id (SettingId)."""
+    name = field_name(field)
     for spec in SETTING_SPECS:
-        if spec["field"] == field:
+        if spec["field"] == name:
             return spec
     raise KeyError(field)
 
