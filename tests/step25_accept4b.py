@@ -352,7 +352,8 @@ def main():
 
     # ============ Б-8: _write_file валидация пути ============
     for bad in (os.path.join(notes, "..", "escape.md"), notes + "/../x.md",
-                os.path.join(notes, "a\x00b.md"), notes + "/", ""):
+                os.path.join(notes, "a\x00b.md"), notes + "/", "",
+                "relative/path.md", "plain.md"):
         ok_bad, err_bad = app._write_file(bad, "x")
         check(f"Б8 _write_file отклоняет недопустимый путь {bad!r}",
               ok_bad is False and bool(err_bad), f"{ok_bad} {err_bad!r}")

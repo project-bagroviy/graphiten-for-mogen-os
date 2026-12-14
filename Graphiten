@@ -4792,19 +4792,19 @@ class NotesApplication(Adw.Application):
         При сбое старый файл остаётся цел, временный удаляется.
         В C аналог — g_file_set_contents() (tmp + rename).
 
-        Путь проверяется ДО открытия временного файла: только имя файла в
-        пределах каталога (без `..`, абсолютных путей, NUL и разделителей
-        каталогов) — иначе `$HOME/.config/...`-подмена или запись за пределы
-        задуманного места. `os.replace`/`open` могут бросить ValueError/
-        UnicodeError (NUL/битая строка) — не только OSError.
+        Путь проверяется ДО открытия временного файла: только АБСОЛЮТНЫЙ
+        путь (все вызовы передают полный путь в папке заметок/выбранном
+        месте), без `..`, NUL и с нормальным именем файла — иначе запись
+        относительно cwd или за пределы задуманного места. `os.replace`/
+        `open` могут бросить ValueError/UnicodeError (NUL/битая строка) — не
+        только OSError.
         """
         if (not isinstance(path, str) or not path or "\x00" in path
+                or not os.path.isabs(path)
                 or ".." in path.split(os.sep)
-                or os.path.isabs(os.path.basename(path))
                 or os.path.basename(path) in ("", ".", "..")):
             return False, "недопустимый путь файла"
-        if os.path.dirname(path) and os.path.basename(path) != os.path.basename(
-                os.path.normpath(path)):
+        if os.path.basename(path) != os.path.basename(os.path.normpath(path)):
             return False, "недопустимое имя файла"
         directory = os.path.dirname(path)
         tmp = f"{path}.tmp-{os.getpid()}"
