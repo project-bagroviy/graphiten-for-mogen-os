@@ -1049,7 +1049,15 @@ class SidebarSplit:
         self._duration = max(0, int(animation_duration)) * 1.5
         self._animating = False
         self._anim_source = 0
-        self._anim_restore = 315
+        # Цель текущей анимации: True — развернуть, False — свернуть.
+        # Нужна, чтобы `get_reveal()` во время анимации отвечал «куда идём»:
+        # иначе повторный toggle в полёте читал бы старое состояние и
+        # анимация не разворачивалась обратно.
+        self._anim_target = True
+        # Кэш «пола» (минимальная ширина содержимого панели): скрытый виджет
+        # measure() отдаёт 0, поэтому меряем, пока содержимое ещё видно, и
+        # запоминаем.
+        self._floor_cache = 0
 
     # --------------------------------------------------------------- состав
 
@@ -1120,6 +1128,15 @@ class SidebarSplit:
         Поэтому в широком режиме приложение само включает collapsed, чтобы
         выйти в то же состояние, а при развороте возвращает обратное.
         В C — те же два свойства AdwNavigationSplitView.
+
+        Анимация сплошная: одна кривая smoothstep от текущей ширины до
+        целевой. «Пол» (минимальная ширина содержимого панели) не делит её
+        на два этапа: пока ширина выше пола, содержимое видно и плавно
+        гаснет (`opacity`), как только ширина дошла до пола — содержимое
+        скрывается, и панель без скачка доезжает до нуля (без содержимого
+        у панели нет минимальной ширины). Разворот — зеркально: пока
+        ширина ниже пола, содержимое скрыто, на поле оно показывается.
+        В C — те же свойства и `g_timeout_add(16, ...)`.
         """
         widget = self.widget
         if widget.props.sidebar is None:
@@ -1133,25 +1150,54 @@ class SidebarSplit:
             else:
                 widget.props.collapsed = True
                 widget.props.show_content = True
+            child = page.get_child()
+            if child is not None:
+                child.set_visible(True)
             page.set_opacity(1.0)
             widget.props.max_sidebar_width = self._sidebar_width
             return
+        child = page.get_child()
+        # Куда идём прямо сейчас и откуда стартуем.
+        current_reveal = self.get_reveal()
+        if self._animating and current_reveal == revealed:
+            # Анимация уже идёт в эту же сторону — не перезапускаем её
+            # (иначе каждый лишний вызов продлевал бы полёт).
+            return
+        if not self._animating and current_reveal == revealed:
+            # Уже в нужном состоянии — не запускаем лишнюю анимацию
+            # (например, повторный apply_collapsed при старте).
+            return
+        # «Пол» меряем до любых операций со скрытием: скрытый виджет
+        # measure() отдаёт 0.
+        floor_width = float(self._min_sidebar_width())
+        from_width = self._current_width()
         if revealed:
-            # Развернуть: сначала снять collapsed (мгновенно, штатно), затем
-            # плавно вернуть ширину от нуля до настроенной.
+            # Развернуть: если split view в свёрнутом (navigation) режиме —
+            # снимаем collapsed. Начинаем с нуля и держим содержимое скрытым,
+            # пока панель не дорастёт до своего минимального размера: иначе
+            # libadwaita не даст панели быть уже содержимого и первые кадры
+            # застынут на «поле» (скачок в начале разворота).
             self._stop_animation()
-            widget.props.show_content = False
-            widget.props.collapsed = False
-            page.set_opacity(1.0)
-            widget.props.max_sidebar_width = 0
-            self._animate(self._sidebar_width, 1.0, self._finish_expand)
+            if widget.props.collapsed or widget.props.show_content:
+                widget.props.show_content = False
+                widget.props.collapsed = False
+                from_width = 0.0
+            if from_width <= 0.0:
+                if child is not None:
+                    child.set_visible(False)
+                page.set_opacity(1.0)
+            widget.props.max_sidebar_width = from_width
+            self._animate(from_width, float(self._sidebar_width), True, floor_width)
         else:
             # Свернуть: плавно ужать ширину до нуля за всю длительность.
-            # После скрытия содержимого «пол» (минимальная ширина его
-            # содержимого) не мешает — панель сжимается до 0 без скачка.
             if widget.props.collapsed and widget.props.show_content:
                 return
-            self._animate(0.0, 0.0, self._finish_collapse, floor=self._min_sidebar_width())
+            self._stop_animation()
+            if from_width <= 0.0:
+                if child is not None:
+                    child.set_visible(False)
+                page.set_opacity(0.0)
+            self._animate(from_width, 0.0, False, floor_width)
 
     def _finish_collapse(self):
         widget = self.widget
@@ -1164,7 +1210,16 @@ class SidebarSplit:
         self._sidebar_page.set_opacity(1.0)
 
     def _finish_expand(self):
-        self.widget.props.max_sidebar_width = self._sidebar_width
+        widget = self.widget
+        # Страховка: если анимацию остановили (stop_animation/close-request)
+        # ниже «пола», child был скрыт — при завершении разворота показываем
+        # содержимое безусловно.
+        child = self._sidebar_page.get_child()
+        if child is not None:
+            child.set_visible(True)
+        widget.props.show_content = False
+        widget.props.collapsed = False
+        widget.props.max_sidebar_width = self._sidebar_width
         self._sidebar_page.set_opacity(1.0)
 
     def get_reveal(self):
@@ -1172,10 +1227,15 @@ class SidebarSplit:
 
         Свёрнутое состояние в терминах libadwaita — это `collapsed=True` и
         `show_content=True` (показана одна контентная страница).
+        Во время анимации отвечаем целевым состоянием: повторное нажатие
+        должно разворачивать (сворачивать) текущую анимацию, а не ждать её
+        окончания.
         """
         widget = self.widget
         if widget.props.sidebar is None:
             return False
+        if self._animating:
+            return self._anim_target
         return not (widget.props.collapsed and widget.props.show_content)
 
     def set_reveal_duration(self, duration):
@@ -1184,37 +1244,69 @@ class SidebarSplit:
     # ------------------------------------------------------- анимация
 
     def _min_sidebar_width(self):
-        """Ниже этого «пола» сайдбар не ужать: ширина его содержимого."""
+        """Ниже этого «пола» сайдбар не ужать: ширина его содержимого.
+
+        Берём именно minimum из `measure()` (как libadwaita в
+        `sidebar_min = MAX(sidebar_min, min_sidebar_width)`), а не natural.
+        Скрытый widget.measure() возвращает 0, поэтому последнее измеренное
+        значение кэшируем: во время анимации содержимое бывает скрыто.
+        """
         page = self._sidebar_page
         if page is None:
-            return 0
+            return self._floor_cache
         child = page.get_child()
         if child is None:
-            return 0
+            return self._floor_cache
         # measure() возвращает 4 значения: minimum, natural и baseline-ы.
         measured = child.measure(Gtk.Orientation.HORIZONTAL, -1)
-        natural = measured[1]
-        return max(0, int(natural))
+        minimum = max(0, int(measured[0]))
+        if minimum > 0:
+            self._floor_cache = minimum
+        return self._floor_cache
+
+    def _current_width(self):
+        """Ширина панели, от которой начинать анимацию.
+
+        В свёрнутом (navigation) режиме панели нет — 0; иначе текущий
+        `max_sidebar_width` (он же фактическая ширина панели, пока она
+        выше «пола»; ниже пола панель уже скрыта и следует за ним 1:1).
+        """
+        widget = self.widget
+        if widget.props.collapsed and widget.props.show_content:
+            return 0.0
+        return max(0.0, float(widget.props.max_sidebar_width))
 
     def _stop_animation(self):
         if self._anim_source:
+            # Источник удаляем только если он наш и ещё не завершился
+            # (при естественном финише `_anim_source` уже обнулён в `step`).
             GLib.source_remove(self._anim_source)
             self._anim_source = 0
         self._animating = False
 
-    def _animate(self, to_width, to_opacity, on_done, floor=0):
+    def stop_animation(self):
+        """Остановить анимацию (окно закрывается / destroy)."""
+        self._stop_animation()
+
+    def _animate(self, from_width, to_width, expanding, floor_width=0.0):
         """Анимация ширины сайдбара за _duration, 60 fps.
 
         Ширина меняется кадрами по `max_sidebar_width`, прозрачность —
         `opacity`. Всё через штатные свойства, без обходных CSS-трюков:
         в C это тот же таймер `g_timeout_add(16, ...)` и те же сеттеры.
 
-        Если панель сворачивается (`to_width == 0`), содержимое не даёт ей
-        ужаться ниже своей минимальной ширины (`floor`). До этой ширины
-        анимируем как есть; на `floor` содержимое скрывается, и оставшиеся
-        пиксели (floor → 0) тоже анимируются — скачка нет.
+        Кривая — smoothstep (3t² − 2t³) на всей длине: плавные начало и
+        конец и без «остановки» на «поле». «Пол» (floor) — минимальная
+        ширина содержимого панели: выше неё содержимое видно, ниже —
+        скрыто (иначе libadwaita не даст панели быть уже содержимого).
+        Показываем/скрываем содержимое ровно в момент прохода пола:
+        при сворачивании `opacity` падает 1 → 0 синхронно с шириной
+        (к полю содержимое уже прозрачно), при развороте — зеркально
+        проявляется от пола к цели. Поэтому скрытие/появление не читается
+        как скачок.
 
-        Кривая — smoothstep (3t² − 2t³): плавные начало и конец.
+        В C: поля `from_width`, `to_width`, `floor`, `t0` в контексте
+        анимации; `ease()` и `clamp01()` — статические функции.
         """
         self._stop_animation()
         page = self._sidebar_page
@@ -1222,60 +1314,70 @@ class SidebarSplit:
             return
         widget = self.widget
         child = page.get_child()
-        start_width = widget.props.max_sidebar_width
-        start_opacity = page.get_opacity()
+        floor_width = float(floor_width)
         duration_ms = max(1.0, float(self._duration))
         clock = {"t0": GLib.get_monotonic_time()}
-        collapsing = to_width <= 0 and child is not None
-        floor_width = float(floor) if collapsing else 0.0
-        if collapsing and floor_width <= 0:
-            floor_width = max(0.0, float(self._sidebar_width) * 0.3)
-        # Доля времени на участок до floor (этап A) и после (этап B).
-        # Считаем по «расстоянию»: сколько пикселей до floor и сколько после.
-        # Без деления на total == start - floor (иначе всегда 1.0 и этапа B нет).
-        if collapsing and start_width > 0:
-            part_a = max(0.0, min(1.0, (start_width - floor_width) / start_width))
-        else:
-            part_a = 1.0
+        start_width = float(from_width)
+        start_opacity = page.get_opacity()
+        self._anim_target = expanding
+        self._animating = True
+
+        def ease(x):
+            return x * x * (3.0 - 2.0 * x)
+
+        def clamp01(x):
+            return 0.0 if x < 0.0 else (1.0 if x > 1.0 else x)
 
         def step():
             elapsed_ms = (GLib.get_monotonic_time() - clock["t0"]) / 1000.0
             u = min(1.0, elapsed_ms / duration_ms)
-            eased = u * u * (3.0 - 2.0 * u)
-            if not collapsing:
-                width = start_width + (to_width - start_width) * eased
-                opacity = start_opacity + (to_opacity - start_opacity) * eased
-            else:
-                phase = min(1.0, part_a)
-                if u <= phase and part_a > 0:
-                    # Этап A: сжимаем до floor, содержимое ещё видно.
-                    local = u / part_a
-                    eased_a = local * local * (3.0 - 2.0 * local)
-                    width = start_width - (start_width - floor_width) * eased_a
-                    opacity = start_opacity + (to_opacity - start_opacity) * eased_a
-                    if child.get_visible():
-                        child.set_visible(True)
-                else:
-                    # Этап B: содержимое скрыто (floor исчез) — долетаем до 0.
-                    if child.get_visible():
-                        child.set_visible(False)
-                    local = (u - phase) / max(0.0001, 1.0 - phase)
-                    local = min(1.0, max(0.0, local))
-                    eased_b = 1.0 - (1.0 - local) ** 2
-                    width = floor_width * (1.0 - eased_b)
-                    opacity = to_opacity
-            if width < 0:
+            eased = ease(u)
+            width = start_width + (to_width - start_width) * eased
+            if width < 0.0:
                 width = 0.0
+            if child is not None:
+                # Содержимое видно, пока панель не уже его минимальной ширины.
+                # Для разворота — наоборот: скрыто, пока не дорастёт до пола.
+                if expanding:
+                    child.set_visible(width >= floor_width - 0.5)
+                else:
+                    child.set_visible(width > floor_width + 0.5)
+            if expanding:
+                # Разворот — зеркало сворачивания: содержимое проявляется
+                # по мере роста панели от пола до целевой ширины (на поле
+                # оно ещё прозрачно, к концу — полностью видно).
+                if to_width - floor_width > 0.5:
+                    opacity = clamp01(
+                        (width - floor_width) / (to_width - floor_width)
+                    )
+                else:
+                    opacity = 1.0
+            else:
+                # Сворачивание: opacity падает 1 → 0 ровно к моменту достижения
+                # пола. Если старт уже ниже пола (содержимое скрыто), панель
+                # просто доезжает до нуля без содержимого.
+                if start_width > floor_width:
+                    span = start_width - floor_width
+                    fade = clamp01((start_width - width) / span)
+                    opacity = start_opacity * (1.0 - fade)
+                else:
+                    opacity = 0.0
+            if opacity < 0.0:
+                opacity = 0.0
+            if opacity > 1.0:
+                opacity = 1.0
             widget.props.max_sidebar_width = width
             page.set_opacity(opacity)
             if u >= 1.0:
                 self._anim_source = 0
                 self._animating = False
-                on_done()
+                if expanding:
+                    self._finish_expand()
+                else:
+                    self._finish_collapse()
                 return False
             return True
 
-        self._animating = True
         self._anim_source = GLib.timeout_add(16, step)
 
     def is_collapsed(self):
@@ -1883,11 +1985,25 @@ class NotesApplication(Adw.Application):
         return GLib.SOURCE_CONTINUE
 
     def on_close_request(self, window):
+        # Окно уходит — таймер анимации сайдбара больше не должен дёргать
+        # уже размонтированный виджет (в C это дало бы обращение к
+        # освобождённому объекту).
+        if self.sidebar_paned is not None:
+            self.sidebar_paned.stop_animation()
         self.save_current()
         self.settings.save()
         if window is self.window:
             self.window = None
         return False
+
+    def on_window_destroy(self, window):
+        # Уничтожение без close-request (выход приложения, принудительный
+        # destroy): снимаем таймер анимации, чтобы он не работал с уже
+        # уничтоженными виджетами.
+        if self.sidebar_paned is not None:
+            self.sidebar_paned.stop_animation()
+        if window is self.window:
+            self.window = None
 
     # ------------------------------------------------------- settings apply
 
@@ -2132,6 +2248,9 @@ class NotesApplication(Adw.Application):
         # (под кнопки управления окном), а во вложенном сайдбаре это даёт
         # «выступ» за левый край. Ограничиваем ширину шапки её контейнером.
         win.connect("close-request", self.on_close_request)
+        # Окно могут уничтожить и без close-request (например, при выходе
+        # приложения) — таймер анимации сайдбара тоже должен замолчать.
+        win.connect("destroy", self.on_window_destroy)
         win.connect("notify::fullscreened", self._update_window_shape)
         win.connect("notify::maximized", self._update_window_shape)
         self.window = win

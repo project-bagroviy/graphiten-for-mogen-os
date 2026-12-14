@@ -1,3 +1,6 @@
 __pycache__/
 *.pyc
 build/deb_build/build/
+# Артефакт сборки deb лежит рядом со скриптом, в репозитории держим
+# только копию в корне (graphiten_*_all.deb).
+build/deb_build/*.deb
