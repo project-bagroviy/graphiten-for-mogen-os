@@ -63,4 +63,5 @@ GRAPHITEN_TEST_SRC=/path/to/copy/src python3 tests/step12_windows.py
 | step22_layout_marks.py | А1: счётчик/скроллбар у правого края; А2: полоса под шапкой (обе темы) |
 | step23_toolbar_mapped.py | «Размер панели» на mapped-окне (поллинг до 2.5 с), только главная шапка |
 | step24_datafixes.py | Б3/Б6: delete_note save_current, Ctrl+N файл, save-as кортеж, гонка _force_close, дубли load_notes, surrogate-имена |
+| step25_accept4b.py | приёмка-4: ошибка сохранения из действия не закрывает окно, surrogate в settings, Ctrl+N/Delete без окна, печать, _write_file |
 | smoke_bundle.py | импорт монолита `Graphiten` (окно не создаёт — broadway-guard не нужен) |

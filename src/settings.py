@@ -149,6 +149,11 @@ def coerce(field, value):
     text = value if isinstance(value, str) else None
     if text is None:
         return None
+    # Одиночные surrogate-коды (например, "\ud800" из JSON) нельзя
+    # преобразовать в UTF-8 для gchararray-свойства — setattr упал бы
+    # TypeError и уронил старт. Считаем значение испорченным.
+    if any(0xD800 <= ord(ch) <= 0xDFFF for ch in text):
+        return None
     text = text.strip()
     if field == "font_family":
         # Имя семейства шрифта: длина и печатные символы. Длинная строка
@@ -207,7 +212,13 @@ class Settings(GObject.Object):
         for spec in SETTING_SPECS:
             field = spec["field"]
             value = coerce(field, data[field]) if field in data else None
-            setattr(self, field, spec["default"] if value is None else value)
+            try:
+                setattr(self, field, spec["default"] if value is None else value)
+            except (TypeError, RecursionError):
+                # Страховка: даже если coerce что-то пропустил (несовместимый
+                # тип/кодировка для gchararray), настройка берёт дефолт, а не
+                # роняет старт приложения.
+                setattr(self, field, spec["default"])
 
     def save(self):
         data = {spec["field"]: getattr(self, spec["field"]) for spec in SETTING_SPECS}

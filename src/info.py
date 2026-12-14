@@ -94,6 +94,9 @@ EDITOR_MARGIN_OUTER = 8
 # Поля текста во встроенном просмотрщике файлов.
 VIEWER_MARGIN_X = 24
 VIEWER_MARGIN_Y = 16
+# Размер окна встроенного просмотрщика (Adw.Dialog, content_width/height).
+VIEWER_DIALOG_WIDTH = 900
+VIEWER_DIALOG_HEIGHT = 700
 
 # Размеры окон по умолчанию.
 WINDOW_DEFAULT_WIDTH = 1000

@@ -136,7 +136,7 @@ fails on any of these.
 ## Tests
 
 ```bash
-tests/run_all.sh          # all tests (~2–4 minutes): 25 step files + bundle smoke
+tests/run_all.sh          # all tests (~2–4 minutes): 26 step files + bundle smoke
 tests/run_all.sh step16   # only tests with "step16" in the name
 ```
 

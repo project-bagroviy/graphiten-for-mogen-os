@@ -320,10 +320,6 @@ BASE_CSS = f"""
 .note-title {{
     font-weight: 600;
 }}
-.note-snippet {{
-    /* Без opacity: dim_fg уже приглушённый; opacity понижал контраст
-       ниже WCAG AA (4.5) в части тем (light/nord/graphite/midnight). */
-}}
 .app-sidebar scrolledwindow {{
     background-color: transparent;
 }}
@@ -395,7 +391,7 @@ button:not(.flat):not(.image-button):not(.image-text-button):not(.pill) {{
    ожидается для toolbar_size) и перекрывает цветную границу палитры
    (у палитры «headerbar border-bottom: 1px solid border» — то же место). */
 headerbar.app-main-header {{
-    border-bottom-color: transparent;
+    border-bottom: none;
     box-shadow: inset 0 -1px 0 #000000;
 }}
 
