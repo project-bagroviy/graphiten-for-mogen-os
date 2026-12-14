@@ -28,7 +28,9 @@ from info import LINE_HIGHLIGHT_FALLBACK
 
 # --------------------------------------------------------------------------
 # Палитра. None (или отсутствующий ключ) означает «не переопределять»:
-# тогда цвет остаётся системным, из libadwaita.
+# тогда цвет остаётся системным, из libadwaita. Пары цветов проверены по
+# WCAG: текст/фон ≥ 7, подписи и текст на акценте/выделении ≥ 4.5
+# (тест contrast в step13_themes.py).
 #
 #   bg           — фон окна
 #   sidebar_bg   — фон сайдбара
@@ -78,7 +80,7 @@ THEMES = {
             "dim_fg": "#94a3b8",
             "border": "#1e293b",
             "accent": "#3b82f6",
-            "accent_fg": "#f8fafc",
+            "accent_fg": "#020617",
             "hover": "#1e293b",
             "selection": "#0ea5e9",
             "selection_fg": "#020617",
@@ -111,12 +113,12 @@ THEMES = {
             "sidebar_bg": "#f1f5f9",
             "editor_bg": "#f8fafc",
             "fg": "#1e293b",
-            "dim_fg": "#64748b",
+            "dim_fg": "#475569",
             "border": "#e2e8f0",
-            "accent": "#3b82f6",
+            "accent": "#2563eb",
             "accent_fg": "#ffffff",
             "hover": "#e2e8f0",
-            "selection": "#3b82f6",
+            "selection": "#2563eb",
             "selection_fg": "#ffffff",
             "line_hl": "rgba(59, 130, 246, 0.12)",
         },
@@ -150,7 +152,7 @@ THEMES = {
             "dim_fg": "#86efac",
             "border": "#0a2e13",
             "accent": "#16a34a",
-            "accent_fg": "#ecfdf5",
+            "accent_fg": "#021508",
             "hover": "#051f0c",
             "selection": "#16a34a",
             "selection_fg": "#021508",
