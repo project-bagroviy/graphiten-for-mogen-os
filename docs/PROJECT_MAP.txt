@@ -81,11 +81,12 @@ src/info.py — идентичность и пути
   APP_ID, APP_NAME, APP_VERSION, APP_DESKTOP_NAME
   notes_dir()/settings_path()/backup_dir()/shortcut_marker() — через XDG
   MAX_TITLE, MAX_SNIPPET, AUTOSAVE_SECONDS, PRINT_*
-  FONT_MIN/MAX, SIDEBAR_MIN/MAX, ANIMATION_MIN/MAX, MONO_FONT
+  FONT_MIN/MAX, SIDEBAR_MIN/MAX, ANIMATION_MIN/MAX, SIDEBAR_WIDTH_DEFAULT,
+  ANIM_*, EDITOR_MARGIN_*, VIEWER_MARGIN_*, WINDOW_*, PREFS_WINDOW_*, LINE_HIGHLIGHT_FALLBACK
 
 src/main.py — основной код
   NotesApplication(Adw.Application)
-    build_window()        главное окно: HeaderBar, SidebarPaned, ToastOverlay
+    build_window()        главное окно: HeaderBar, SidebarSplit, ToastOverlay
     build_sidebar()       список заметок (ListView + MultiSelection), меню «⋯»
     build_content()       3 состояния: editor / idle / empty, TextView, статус
     build_preferences_window()  окно настроек: виджеты из SETTING_SPECS
@@ -97,9 +98,9 @@ src/main.py — основной код
     save_current/save_note        запись файла (единственная точка _write_file)
     on_autosave_timer()   автосохранение через 5 с после правки
     on_close_request()    сохранить и настройки и заметку при закрытии
-    open_text_file_viewer()  просмотр .md/.txt/.кода (Ctrl+O, файл из argv)
+    open_text_file_viewer()  просмотр .md/.txt/.кода асинхронно (Ctrl+O, argv, remote open)
     on_export_pdf()       экспорт в PDF (Gtk.PrintOperation)
-    _backup_notes()       копия заметок в ~/.cache/graphiten_notes
+    _backup_notes()       копия заметок в ~/.cache/graphiten_notes (idle после первого кадра)
     _update_window_shape()  класс is-fullscreen для скруглений окна
 
 src/settings.py

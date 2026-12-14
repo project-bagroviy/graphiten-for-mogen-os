@@ -92,7 +92,13 @@ def coerce(field, value):
     spec = spec_for(field)
     kind = spec["type"]
     if kind is bool:
-        return value if isinstance(value, bool) else None
+        if isinstance(value, bool):
+            return value
+        # JSON из других инструментов может хранить bool как 0/1.
+        # bool уже обработан выше и сюда не попадает.
+        if isinstance(value, int) and value in (0, 1):
+            return bool(value)
+        return None
     if kind is int:
         if isinstance(value, bool):
             return None

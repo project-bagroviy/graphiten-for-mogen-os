@@ -688,6 +688,9 @@ class NotesApplication(Adw.Application):
         # selection-changed, иначе буфер текущей заметки перезапишется.
         self._syncing_selection = False
         self._autosave_error_shown = False
+        # Отложенная запись settings.json (шаг/комбо настроек меняются
+        # серией): id источника GLib; в C — guint settings_source.
+        self._settings_source = 0
         # Идентификаторы GLib-источников (в C — поля guint + g_source_remove):
         # автосохранение и отложенная резервная копия заметок.
         self._autosave_source = 0
@@ -894,6 +897,9 @@ class NotesApplication(Adw.Application):
         self.toast(f"Масштаб: {DEFAULTS['font_size']} pt")
 
     def on_text_scroll(self, controller, dx, dy):
+        # Ctrl+колесо — масштаб; горизонтальный скролл (dy == 0) не зум.
+        if dy == 0:
+            return False
         state = controller.get_current_event_state()
         if state & Gdk.ModifierType.CONTROL_MASK:
             self.zoom_by(-1 if dy > 0 else 1)
@@ -903,6 +909,11 @@ class NotesApplication(Adw.Application):
     # ---------------------------------------------------------- installation
 
     def on_install_toggled(self, action, param):
+        """Единственный путь установки/удаления: действие `install-state`.
+
+        Переключатель в окне настроек только активирует это действие, поэтому
+        логика установки и синхронизация состояния живут здесь.
+        """
         current = action.get_state().get_boolean()
         if current:
             ok, message = installer.uninstall()
@@ -910,9 +921,23 @@ class NotesApplication(Adw.Application):
             ok, message = installer.install()
         if ok:
             action.set_state(GLib.Variant.new_boolean(not current))
-            if self.install_switch is not None:
-                self.install_switch.set_active(not current)
-        self.toast(message)
+            self._sync_install_switch(not current)
+            self.toast(message)
+        else:
+            # Ошибка: состояние действия не меняется, переключатель
+            # возвращается к нему же.
+            self._sync_install_switch(current)
+            self.toast(f"Ошибка: {message}")
+
+    def _sync_install_switch(self, active):
+        """Привести переключатель «Установить в GNOME» к состоянию действия."""
+        if self.install_switch is None:
+            return
+        self._install_guard = True
+        try:
+            self.install_switch.set_active(bool(active))
+        finally:
+            self._install_guard = False
 
     def toggle_fullscreen(self):
         if self.window is None:
@@ -1105,7 +1130,7 @@ class NotesApplication(Adw.Application):
     def on_shutdown(self, _app):
         # Настройки сохраняются и при закрытии последнего окна, не только
         # через Ctrl+Q.
-        self.settings.save()
+        self.flush_settings()
         self._stop_sources()
         self._force_close = False
 
@@ -1117,6 +1142,22 @@ class NotesApplication(Adw.Application):
         if self._backup_source:
             GLib.source_remove(self._backup_source)
             self._backup_source = 0
+        if self._settings_source:
+            GLib.source_remove(self._settings_source)
+            self._settings_source = 0
+
+    def flush_settings(self):
+        """Записать настройки немедленно, если запись отложена."""
+        if self._settings_source:
+            GLib.source_remove(self._settings_source)
+            self._settings_source = 0
+        self.settings.save()
+
+    def _flush_settings_idle(self):
+        """Таймер отложенной записи настроек: один проход."""
+        self._settings_source = 0
+        self.settings.save()
+        return GLib.SOURCE_REMOVE
 
     def on_quit(self, action, param):
         self.request_quit()
@@ -1139,7 +1180,7 @@ class NotesApplication(Adw.Application):
         """Закрыть все окна и выйти (сохранение уже сделано/отказано)."""
         self._shutting_down = True
         self._force_close = True
-        self.settings.save()
+        self.flush_settings()
         for window in list(self.get_windows()):
             window.close()
         # Если окон не было (например, осталось только невидимое), закрываемся.
@@ -1246,7 +1287,11 @@ class NotesApplication(Adw.Application):
                 self._trust_desktop_file(target)
                 self.toast("Ярлык создан на рабочем столе")
             except OSError as exc:
+                # Ошибка копирования — маркер не ставим: предложим снова
+                # при следующем запуске.
                 self.toast(f"Не удалось создать ярлык: {exc}")
+                return
+        # Успех или отказ («Не сейчас») — больше не предлагаем.
         self._mark_desktop_shortcut_done(marker)
 
     def _mark_desktop_shortcut_done(self, marker):
@@ -1359,7 +1404,7 @@ class NotesApplication(Adw.Application):
         # освобождённому объекту).
         if self.sidebar_paned is not None:
             self.sidebar_paned.stop_animation()
-        self.settings.save()
+        self.flush_settings()
         if window is self.window:
             self.window = None
         return False
@@ -1502,9 +1547,27 @@ class NotesApplication(Adw.Application):
         """Переключатель в окне настроек: записать настройку в settings."""
         self.set_setting("detach_settings_window", bool(row.get_active()))
 
+    # Поля, которые пишутся в settings.json сразу: состояние окна/темы и
+    # режим окна настроек не должны ждать таймера (при аварийном выходе
+    # они уже сохранены); спины/комбо меняются серией и пишутся таймером.
+    SETTINGS_IMMEDIATE = (
+        "theme",
+        "sidebar_collapsed",
+        "detach_settings_window",
+        "last_note",
+    )
+    # Задержка отложенной записи настроек, мс.
+    SETTINGS_SAVE_DELAY_MS = 250
+
     def set_setting(self, key, value):
+        """Задать настройку; запись в файл — сразу или по таймеру."""
         setattr(self.settings, key, value)
-        self.settings.save()
+        if key in self.SETTINGS_IMMEDIATE:
+            self.flush_settings()
+        elif not self._settings_source:
+            self._settings_source = GLib.timeout_add(
+                self.SETTINGS_SAVE_DELAY_MS, self._flush_settings_idle
+            )
 
     # -------------------------------------------------------- sidebar/paned
 
@@ -2039,9 +2102,14 @@ class NotesApplication(Adw.Application):
             title="Установить в GNOME",
             subtitle="Пункт меню и команда graphiten",
         )
-        install_switch.set_active(
+        # Начальная синхронизация переключателя с действием — под флагом
+        # удержания, чтобы notify::active не запускал установку при сборке.
+        prev_install_switch = self.install_switch
+        self.install_switch = install_switch
+        self._sync_install_switch(
             self.install_action.get_state().get_boolean()
         )
+        self.install_switch = prev_install_switch
         install_switch.set_sensitive(installer.available())
         install_switch.set_subtitle(
             "Пункт меню и команда graphiten"
@@ -2217,22 +2285,12 @@ class NotesApplication(Adw.Application):
         self.set_setting("highlight_current_line", bool(row.get_active()))
 
     def on_install_switch_changed(self, row, _pspec):
-        if getattr(self, "_install_guard", False):
+        """Переключатель в настройках: одно действие `install-state`."""
+        if self._install_guard:
             return
         want = bool(row.get_active())
-        if want == self.install_action.get_state().get_boolean():
-            return
-        ok, message = (
-            installer.install() if want else installer.uninstall()
-        )
-        if ok:
-            self.install_action.set_state(GLib.Variant.new_boolean(want))
-        else:
-            # Откат переключателя: флаг удержания, без поиска обработчика.
-            self._install_guard = True
-            row.set_active(not want)
-            self._install_guard = False
-        self.toast(message if ok else f"Ошибка: {message}")
+        if want != self.install_action.get_state().get_boolean():
+            self.install_action.activate(None)
 
     def on_open_notes_dir(self, *_args):
         try:
@@ -2490,7 +2548,7 @@ class NotesApplication(Adw.Application):
     def on_reset_settings(self, *_args):
         for field, value in DEFAULTS.items():
             setattr(self.settings, field, value)
-        self.settings.save()
+        self.flush_settings()
         # Окно настроек не пересоздаём: закрываем и предлагаем открыть заново.
         # Виджеты берут значения из той же таблицы, поэтому после успешного
         # сброса всё встанет на места.
@@ -2810,7 +2868,7 @@ class NotesApplication(Adw.Application):
         if note is not None and self.settings.last_note != note.filename:
             # Пишем сразу: настройки не должны отставать от состояния окна.
             self.settings.last_note = note.filename
-            self.settings.save()
+            self.flush_settings()
         self._hl_active = False
         self._hl_start_line = -1
         self.loading = True

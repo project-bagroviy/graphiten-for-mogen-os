@@ -11,6 +11,7 @@
 """
 
 import os
+import shlex
 import shutil
 import subprocess
 
@@ -25,8 +26,10 @@ SYSTEM_DATA_DIR = "/usr/share/mogged-notes"
 
 APP_FILES = ("info.py", "settings.py", "themes.py", "installer.py", "main.py")
 
+# Обёртка запуска: путь к main.py экранируется shlex.quote(), чтобы путь
+# с пробелами или кавычками не ломал скрипт.
 LAUNCHER = """#!/usr/bin/env bash
-exec python3 "{data}/main.py" "$@"
+exec python3 {main} "$@"
 """
 
 
@@ -51,10 +54,17 @@ def _desktop_source():
 
 
 def available():
-    """Можно ли управлять установкой из приложения."""
+    """Можно ли управлять установкой из приложения.
+
+    Нужны ВСЕ файлы приложения: установка неполного набора дала бы
+    неработающую команду. В системной установке (deb) установка из
+    приложения отключена.
+    """
     if _system_install():
         return False
-    return any(os.path.exists(os.path.join(_source_dir(), name)) for name in APP_FILES)
+    return all(
+        os.path.exists(os.path.join(_source_dir(), name)) for name in APP_FILES
+    )
 
 
 def is_installed():
@@ -82,9 +92,11 @@ def install():
         os.makedirs(DATA_DIR, exist_ok=True)
         for name in APP_FILES:
             src = os.path.join(source, name)
-            if os.path.exists(src):
-                shutil.copy2(src, os.path.join(DATA_DIR, name))
-        _write(BIN_PATH, LAUNCHER.format(data=DATA_DIR), 0o755)
+            if not os.path.exists(src):
+                return False, f"не найден файл приложения: {name}"
+            shutil.copy2(src, os.path.join(DATA_DIR, name))
+        main_path = os.path.join(DATA_DIR, "main.py")
+        _write(BIN_PATH, LAUNCHER.format(main=shlex.quote(main_path)), 0o755)
         os.makedirs(APPS_DIR, exist_ok=True)
         shutil.copy2(desktop, DESKTOP_PATH)
         _refresh_caches()

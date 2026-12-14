@@ -21,6 +21,7 @@ HEADER = '''#!/usr/bin/env python3
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
