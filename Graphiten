@@ -1595,6 +1595,10 @@ class NotesApplication(Adw.Application):
         # Отложенная запись settings.json (шаг/комбо настроек меняются
         # серией): id источника GLib; в C — guint settings_source.
         self._settings_source = 0
+        # Обработчик items-changed стора заметок (подключается один раз).
+        self._store_handler = 0
+        # Отложенное (idle) открытие первой заметки после items-changed.
+        self._open_idle_source = 0
         # Идентификаторы GLib-источников (в C — поля guint + g_source_remove):
         # автосохранение и отложенная резервная копия заметок.
         self._autosave_source = 0
@@ -1998,6 +2002,12 @@ class NotesApplication(Adw.Application):
         # Сохранение и выход — явный обработчик `shutdown` (в Python
         # do_shutdown() не вызывается автоматически, вместо него connect).
         self.connect("shutdown", self.on_shutdown)
+        # items-changed — один раз за процесс: store (self.notes) живёт дольше
+        # любого окна; повторное подключение в build_window дало бы несколько
+        # обработчиков на каждый сигнал при пересоздании окна.
+        self._store_handler = self.notes.connect(
+            "items-changed", self.on_store_changed
+        )
         self.load_notes()
         self._autosave_source = GLib.timeout_add_seconds(
             AUTOSAVE_SECONDS, self.on_autosave_timer
@@ -2049,12 +2059,18 @@ class NotesApplication(Adw.Application):
         if self._settings_source:
             GLib.source_remove(self._settings_source)
             self._settings_source = 0
+        if self._open_idle_source:
+            GLib.source_remove(self._open_idle_source)
+            self._open_idle_source = 0
 
     def flush_settings(self):
         """Записать настройки немедленно, если запись отложена."""
         if self._settings_source:
             GLib.source_remove(self._settings_source)
             self._settings_source = 0
+        if self._open_idle_source:
+            GLib.source_remove(self._open_idle_source)
+            self._open_idle_source = 0
         self.settings.save()
 
     def _flush_settings_idle(self):
@@ -2081,10 +2097,15 @@ class NotesApplication(Adw.Application):
         self._finish_quit()
 
     def _finish_quit(self):
-        """Закрыть все окна и выйти (сохранение уже сделано/отказано)."""
+        """Закрыть все окна и выйти (сохранение уже сделано/отказано).
+
+        Настройки записываются ДО постановки `_force_close`: если запись
+        не удалась, флаг не должен остаться выставленным (иначе следующее
+        закрытие окна прошло бы без сохранения).
+        """
         self._shutting_down = True
-        self._force_close = True
         self.flush_settings()
+        self._force_close = True
         for window in list(self.get_windows()):
             window.close()
         # Если окон не было (например, осталось только невидимое), закрываемся.
@@ -2297,6 +2318,11 @@ class NotesApplication(Adw.Application):
         """
         if window is self.window:
             if self._force_close:
+                # Пользователь выбрал «Закрыть без сохранения»: одноразовое
+                # разрешение закрыть это окно без записи. Сбрасываем сразу
+                # (destroy в headless приходит с задержкой, а новый цикл
+                # закрытия не должен унаследовать разрешение); при
+                # пересоздании окна флаг дополнительно снимает build_window.
                 self._force_close = False
             else:
                 ok, error = self.save_current()
@@ -2364,6 +2390,11 @@ class NotesApplication(Adw.Application):
         discard=True — пользователь отказался от правок; иначе запись
         только что прошла («Повторить»). Выход (quitting) идёт через
         _finish_quit() — без повторной попытки сохранения.
+
+        Закрытие окна откладывается до idle: вызов close() реентрантно
+        из обработчика ответа Adw.AlertDialog может быть проигнорирован
+        (окно остаётся открытым), поэтому сначала выходим из обработчика,
+        а затем просим окно закрыться.
         """
         if quitting:
             if not discard:
@@ -2373,19 +2404,58 @@ class NotesApplication(Adw.Application):
                 self._force_close = True
                 self._finish_quit()
             return
-        if discard or window is None or window is self.window:
+        if discard:
+            # Пользователь отказался от правок: закрываем без записи.
             self._force_close = True
+        target = window if window is not None else self.window
+        if target is not None:
+            # Реентрантный close() из обработчика ответа диалога GTK может
+            # проигнорировать (окно остаётся открытым) — закрываем в idle.
+            GLib.idle_add(self._close_window_idle, target)
+
+    def _close_window_idle(self, window):
+        """Закрыть окно в idle: вне стека обработчика ответа диалога."""
         if window is not None:
             window.close()
+        return GLib.SOURCE_REMOVE
+
+    def _reset_window_state(self):
+        """Забыть ссылки на виджеты главного окна (окно закрыто/пересоздаётся).
+
+        Модель заметок (self.notes), текущая заметка и настройки остаются:
+        они принадлежат приложению, а не окну. Сброс обязателен — иначе
+        обработчики пережившего окно приложения (on_store_changed,
+        _open_note) обращаются к уничтоженным виджетам (Gtk-CRITICAL и
+        падение в GTK).
+        """
+        if self.sidebar_paned is not None:
+            self.sidebar_paned.stop_animation()
+        if self.buffer is not None:
+            # Подписки буфера связаны с его обработчиками-методами: при
+            # уничтожении окна буфер уходит вместе с TextView.
+            self.buffer = None
+        for attr in (
+            "text_view", "editor_box", "status_label", "stack", "selection",
+            "sidebar_stack", "sidebar_toolbar", "content_area",
+            "sidebar_paned", "header", "delete_button", "title_label",
+            "collapse_button", "toast_overlay", "font_dropdown", "line_tag",
+        ):
+            setattr(self, attr, None)
 
     def on_window_destroy(self, window):
         # Уничтожение без close-request (выход приложения, принудительный
         # destroy): снимаем таймер анимации, чтобы он не работал с уже
-        # уничтоженными виджетами.
-        if self.sidebar_paned is not None:
-            self.sidebar_paned.stop_animation()
+        # уничтоженными виджетами, и забываем ссылки на виджеты окна.
         if window is self.window:
+            self._reset_window_state()
             self.window = None
+            # Окно действительно ушло — флаг «закрыть без сохранения»
+            # больше не нужен (иначе он «залипал» бы на новом окне).
+            self._force_close = False
+        elif self.window is None:
+            # destroy не главного окна (например, окна настроек) — не трогаем
+            # виджеты главного окна.
+            pass
 
     # ------------------------------------------------------- settings apply
 
@@ -2648,6 +2718,15 @@ class NotesApplication(Adw.Application):
     # ---------------------------------------------------------------- window
 
     def build_window(self):
+        # Новое окно — новый цикл закрытия: флаг «закрыть без сохранения»
+        # от прошлого окна не должен действовать на него.
+        self._force_close = False
+        # Окно могло быть закрыто и уничтожено, а приложение — живо (например,
+        # открыто окно настроек): ссылки на виджеты прошлого окна уже мертвы,
+        # их нельзя оставлять — иначе следующий _open_note/on_store_changed
+        # дёрнет уничтоженные объекты (падение). Сбрасываем весь виджет-стейт;
+        # модель заметок (self.notes) и self.current живут дольше окна.
+        self._reset_window_state()
         win = Adw.ApplicationWindow(
             application=self,
             title=APP_NAME,
@@ -2797,8 +2876,6 @@ class NotesApplication(Adw.Application):
         )
         self.sidebar_stack.add_named(scrolled, "list")
         self.sidebar_stack.add_named(empty_page, "empty")
-
-        self.notes.connect("items-changed", self.on_store_changed)
 
         sidebar_header = Adw.HeaderBar()
         sidebar_header.props.show_back_button = False
@@ -3476,12 +3553,30 @@ class NotesApplication(Adw.Application):
             row.unbind()
 
     def on_store_changed(self, store, position, removed, added):
+        # Сигнал store живёт дольше окна (store принадлежит приложению):
+        # без окна обновлять нечего.
+        if self.sidebar_stack is None:
+            return
         name = "list" if store.get_n_items() > 0 else "empty"
         self.sidebar_stack.set_visible_child_name(name)
         if store.get_n_items() == 0:
             self.switch_to(None)
         elif self.current is None and added > 0:
+            # Открытие первой заметки — после того, как ListView получит
+            # новый элемент: вызов select_item() прямо из обработчика
+            # items-changed (до аллокации строки) в GTK 4.18 роняет процесс.
+            # В C — тот же g_idle_add (g_idle_add_once).
+            if not self._open_idle_source:
+                self._open_idle_source = GLib.idle_add(self._open_first_note_idle)
+
+    def _open_first_note_idle(self):
+        """Idle-открытие первой/последней заметки после добавления в список."""
+        self._open_idle_source = 0
+        if self.window is None or self.sidebar_stack is None:
+            return GLib.SOURCE_REMOVE
+        if self.notes.get_n_items() > 0 and self.current is None:
             self.ensure_note_open()
+        return GLib.SOURCE_REMOVE
 
     # ------------------------------------------------------------ note menu
     #
@@ -3779,7 +3874,7 @@ class NotesApplication(Adw.Application):
     # ---------------------------------------------------------- note routing
 
     def on_selection_changed(self, model, position, n_items):
-        if self._syncing_selection:
+        if self._syncing_selection or self.buffer is None:
             return
         ok, error = self.save_current()
         if not ok:
@@ -3865,6 +3960,8 @@ class NotesApplication(Adw.Application):
 
     def switch_to(self, note):
         self.current = note
+        if self.buffer is None:
+            return
         if note is not None and self.settings.last_note != note.filename:
             # Пишем сразу: настройки не должны отставать от состояния окна.
             self.settings.last_note = note.filename
