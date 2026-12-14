@@ -7,6 +7,7 @@
 
 Записи идут в хронологическом порядке, сверху — новые.
 
+- 2026-12-14 22:48 | lead | README: раздел «Глядя в будущее» (готовность к C: таблицы, состояние полями, GObject-примитивы, сборка) перед «Требования»; «планируются к обновлению чаще»; CHANGELOG | 97c49cf
 - 2026-12-14 22:42 | lead | README.en.md → ENREADME.md (ссылки в README, PROJECT_MAP), уточнение «1.2.3 — активно развиваемая ветка» в README (RU/EN); CHANGELOG | -
 - 2026-12-14 22:29 | lead | лицензия GPL-3.0-only (GNU GPL v3): LICENSE, SPDX в src и tests, раздел «Лицензия» в README (RU/EN), запись в CHANGELOG; Graphiten 145039, deb 30264; run_all 28/28; install | -
 - 2026-12-14 22:25 | coordinator2 | пометка «Экспериментально» в README.md/README.en.md (вверху: «Проект в разработке…» / «Experimental. Work in progress…») + нейтральный id: io.mogged.notes → io.graphiten.notes, DATA_DIRNAME mogged_notes → graphiten (~/.local/share/graphiten, ~/.config/graphiten), /usr/share/mogged-notes → /usr/share/graphiten, io.graphiten.notes.svg/.desktop (корень, build/deb_build, Icon=, StartupWMClass=), GType GraphitenNote/GraphitenSettings, Maintainer: Graphiten <graphiten@localhost>; build_deb.sh/install.sh/postinst/prerm/build_deb_build/graphiten/control/README/PROJECT_MAP/CHANGELOG/step11c; старые данные ~/.local/share/mogged_notes и ~/.config/mogged_notes НЕ трогались (предупреждение в README/CHANGELOG) — 1.2.3 их не читает; run_all 28/28; Graphiten 144839, deb 30232, install | 5d595f8
