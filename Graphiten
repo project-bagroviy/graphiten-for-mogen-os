@@ -1540,6 +1540,14 @@ class NotesApplication(Adw.Application):
         # Подготовка к выходу (сохранение, настройки). Повторная активация
         # во время неё, как и мигание окна в панели, не должна отменять выход.
         self._shutting_down = False
+        # Пользователь согласился закрыть окно без сохранения (ошибка записи).
+        self._force_close = False
+        # Открытый диалог «Не удалось сохранить» (защита от дублей).
+        self._save_error_dialog = None
+        # Программная смена выделения (delete/switch): не реагировать на
+        # selection-changed, иначе буфер текущей заметки перезапишется.
+        self._syncing_selection = False
+        self._autosave_error_shown = False
 
         self.line_tag = None
         self._hl_active = False
@@ -1613,7 +1621,10 @@ class NotesApplication(Adw.Application):
         return candidate
 
     def on_new_note(self, action, param):
-        self.save_current()
+        ok, error = self.save_current()
+        if not ok:
+            self._show_save_error(error)
+            return
         stamp = time.strftime("%Y%m%d-%H%M%S")
         note = Note(self._unique_note_filename(f"zametka-{stamp}.md"), "")
         self.notes.insert(0, note)
@@ -1657,10 +1668,20 @@ class NotesApplication(Adw.Application):
             self.delete_note(self.current)
 
     def delete_note(self, note):
-        # Порядок важен: сначала сохраняем ТЕКУЩУЮ заметку (если удаляем не её),
-        # иначе несохранённые правки терялись вместе с self.current = None.
-        if note is not self.current:
-            self.save_current()
+        """Удалить заметку (файл и строку списка).
+
+        current и modified сбрасываются только у удаляемой заметки: при
+        удалении соседней открытая заметка остаётся текущей и её
+        несохранённые правки не теряются.
+        """
+        was_current = note is self.current
+        # Сначала сохраняем текущую заметку (если удаляем не её), иначе
+        # несохранённые правки терялись бы вместе со сменой current.
+        if not was_current:
+            ok, error = self.save_current()
+            if not ok:
+                self._show_save_error(error)
+                return
         position = self.find_note(note)
         path = os.path.join(notes_dir(), note.filename)
         try:
@@ -1669,17 +1690,34 @@ class NotesApplication(Adw.Application):
             pass
         except OSError as exc:
             print(f"Не удалось удалить {path}: {exc}", file=sys.stderr)
-        self.current = None
-        note.modified = False
-        if position is not None:
-            self.notes.remove(position)
-        # Открыть соседнюю заметку, если что-то осталось.
+            self.toast(f"Не удалось удалить заметку: {exc.strerror or exc}")
+            return
+        # Смена модели выделения при remove не должна перезаписывать буфер
+        # текущей заметки (переоткрытие сбросило бы курсор).
+        self._syncing_selection = True
+        try:
+            if position is not None:
+                self.notes.remove(position)
+            if not was_current:
+                # Открытая заметка не меняется: буфер и курсор не трогаем.
+                # Выделение ListView после remove сдвигается само; если
+                # оно ушло с текущей — возвращаем его на текущую без
+                # переключения редактора.
+                if self.current is not None:
+                    current_position = self.find_note(self.current)
+                    if current_position is not None:
+                        self.selection.unselect_all()
+                        self.selection.select_item(current_position, True)
+                return
+            self.current = None
+        finally:
+            self._syncing_selection = False
+        # Удалялась текущая заметка — открыть соседнюю (выбор — после remove).
         count = self.notes.get_n_items()
         if count > 0:
             target = position if position is not None else 0
             target = max(0, min(target, count - 1))
-            self.selection.select_item(target, True)
-            self.switch_to(self._selected_item())
+            self._open_note(target)
         else:
             self.switch_to(None)
 
@@ -1803,7 +1841,11 @@ class NotesApplication(Adw.Application):
         note = self.current
         if note is None:
             return
-        self.save_current()
+        ok, error = self.save_current()
+        if not ok:
+            self.toast(
+                f"Не удалось сохранить заметку: {error or 'ошибка записи'}"
+            )
         self.print_pages = []
         self.print_text = None
         operation = Gtk.PrintOperation.new()
@@ -1908,9 +1950,17 @@ class NotesApplication(Adw.Application):
         опасен: активная активация может его отменить, и тогда «окна нет,
         а приложение висит» — пришлось бы убивать процесс.
         """
-        self.save_current()
-        self.settings.save()
+        ok, error = self.save_current()
+        if not ok:
+            self._show_save_error(error, quitting=True)
+            return
+        self._finish_quit()
+
+    def _finish_quit(self):
+        """Закрыть все окна и выйти (сохранение уже сделано/отказано)."""
         self._shutting_down = True
+        self._force_close = True
+        self.settings.save()
         for window in list(self.get_windows()):
             window.close()
         # Если окон не было (например, осталось только невидимое), закрываемся.
@@ -2080,20 +2130,107 @@ class NotesApplication(Adw.Application):
         # Автосохранение через 5 секунд после последнего нажатия клавиши
         if self.current is not None and self.current.modified:
             if time.monotonic() - self.last_edit >= AUTOSAVE_SECONDS:
-                self.save_current()
+                ok, error = self.save_current()
+                if not ok:
+                    self._debug(f"Автосохранение не удалось: {error}")
+                    if not self._autosave_error_shown:
+                        self._autosave_error_shown = True
+                        self.toast(
+                            f"Не удалось сохранить заметку: {error or 'ошибка записи'}"
+                        )
+                else:
+                    self._autosave_error_shown = False
         return GLib.SOURCE_CONTINUE
 
     def on_close_request(self, window):
+        """Закрытие главного окна: сохранить заметку, иначе спросить.
+
+        Возвращает True — отменить закрытие: при ошибке записи окно не
+        закрывается и ничего не сбрасывается, пока пользователь не выберет
+        «Закрыть без сохранения» («Повторить» пробует записать ещё раз).
+        """
+        if window is self.window:
+            if self._force_close:
+                self._force_close = False
+            else:
+                ok, error = self.save_current()
+                if not ok:
+                    self._show_save_error(error, window=window)
+                    return True
         # Окно уходит — таймер анимации сайдбара больше не должен дёргать
         # уже размонтированный виджет (в C это дало бы обращение к
         # освобождённому объекту).
         if self.sidebar_paned is not None:
             self.sidebar_paned.stop_animation()
-        self.save_current()
         self.settings.save()
         if window is self.window:
             self.window = None
         return False
+
+    def _show_save_error(self, error, window=None, quitting=False):
+        """Диалог «Не удалось сохранить»: повторить или закрыть без записи.
+
+        «Повторить» пробует записать ещё раз; «Закрыть без сохранения»
+        ставит `_force_close` и завершает закрытие/выход. Закрытие диалога
+        (Esc или «Отмена») оставляет окно открытым. Пока диалог открыт,
+        второй не показывается.
+        """
+        if self._save_error_dialog is not None:
+            return
+        body = "Правки не записаны на диск. Проверьте доступ к папке заметок."
+        if error:
+            body = f"{body}\n{error}"
+        dialog = Adw.AlertDialog(
+            heading="Не удалось сохранить заметку", body=body
+        )
+        dialog.add_response("discard", "Закрыть без сохранения")
+        dialog.add_response("cancel", "Отмена")
+        dialog.add_response("retry", "Повторить")
+        dialog.set_response_appearance(
+            "discard", Adw.ResponseAppearance.DESTRUCTIVE
+        )
+        dialog.set_response_appearance(
+            "retry", Adw.ResponseAppearance.SUGGESTED
+        )
+        dialog.set_close_response("cancel")
+        dialog.set_default_response("retry")
+        dialog.connect(
+            "response", self._on_save_error_response, window, quitting
+        )
+        dialog.present(window or self.window)
+        self._save_error_dialog = dialog
+
+    def _on_save_error_response(self, dialog, response, window, quitting):
+        self._save_error_dialog = None
+        if response == "retry":
+            ok, error = self.save_current()
+            if ok:
+                self._finish_save_error_close(window, quitting)
+            else:
+                self._show_save_error(error, window=window, quitting=quitting)
+        elif response == "discard":
+            self._finish_save_error_close(window, quitting, discard=True)
+        # "cancel" (и закрытие диалога) — окно остаётся открытым.
+
+    def _finish_save_error_close(self, window, quitting, discard=False):
+        """Закрыть окно/выйти после того, как ошибка сохранения решена.
+
+        discard=True — пользователь отказался от правок; иначе запись
+        только что прошла («Повторить»). Выход (quitting) идёт через
+        _finish_quit() — без повторной попытки сохранения.
+        """
+        if quitting:
+            if not discard:
+                # Запись прошла: закрываемся без повторного save_current().
+                self._finish_quit()
+            else:
+                self._force_close = True
+                self._finish_quit()
+            return
+        if discard or window is None or window is self.window:
+            self._force_close = True
+        if window is not None:
+            window.close()
 
     def on_window_destroy(self, window):
         # Уничтожение без close-request (выход приложения, принудительный
@@ -2918,7 +3055,9 @@ class NotesApplication(Adw.Application):
         системным приложением. Принимает Gio.File (из GIO) или путь."""
         # Модальный просмотрщик забирает фокус у редактора: сохраняем заметку
         # до открытия, чтобы правки не ждали таймера автосохранения.
-        self.save_current()
+        ok, error = self.save_current()
+        if not ok:
+            self.toast(f"Не удалось сохранить заметку: {error or 'ошибка записи'}")
         path = self._file_path(source)
         if path is None:
             uri = source.get_uri() if isinstance(source, Gio.File) else None
@@ -3247,9 +3386,14 @@ class NotesApplication(Adw.Application):
                 self.loading = False
             # Без отметки правки: текст уже совпадает с note.text.
             note.modified = False
-        self.save_note(note)
+        ok, error = self.save_note(note)
         self.update_status()
-        self.toast("Заметка переименована")
+        if ok:
+            self.toast("Заметка переименована")
+        else:
+            # Текст в буфере/списке уже новый; modified оставлен, чтобы
+            # правка не потерялась, и пользователь предупреждён.
+            self.toast(f"Не удалось сохранить заметку: {error or 'ошибка записи'}")
 
     def _menu_info(self):
         note = self._menu_note
@@ -3292,8 +3436,30 @@ class NotesApplication(Adw.Application):
     # ---------------------------------------------------------- note routing
 
     def on_selection_changed(self, model, position, n_items):
-        self.save_current()
+        if self._syncing_selection:
+            return
+        ok, error = self.save_current()
+        if not ok:
+            # Правки не записаны: не переключаем редактор, возвращаем
+            # выделение на текущую заметку (иначе буфер потеряется).
+            self._show_save_error(error)
+            self._restore_selection()
+            return
         self.switch_to(self._selected_item())
+
+    def _restore_selection(self):
+        """Вернуть выделение на текущую заметку (после отмены перехода)."""
+        if self.current is None:
+            return
+        position = self.find_note(self.current)
+        if position is None:
+            return
+        self._syncing_selection = True
+        try:
+            self.selection.unselect_all()
+            self.selection.select_item(position, True)
+        finally:
+            self._syncing_selection = False
 
     def _open_note(self, position):
         """Открыть заметку по позиции: выделить строку и показать её.
@@ -3324,8 +3490,15 @@ class NotesApplication(Adw.Application):
 
     def deselect_note(self):
         """Закрыть открытую заметку: сохранить и сбросить выбор в списке."""
-        self.save_current()
-        self.selection.unselect_all()
+        ok, error = self.save_current()
+        if not ok:
+            self._show_save_error(error)
+            return
+        self._syncing_selection = True
+        try:
+            self.selection.unselect_all()
+        finally:
+            self._syncing_selection = False
         if self.current is not None:
             self.switch_to(None)
 
@@ -3394,29 +3567,56 @@ class NotesApplication(Adw.Application):
         )
 
     def save_current(self):
+        """Сохранить открытую заметку, если есть несохранённые правки.
+
+        Возвращает (ok, error): (True, None) — писать было нечего или
+        запись удалась; (False, текст ошибки) — запись не удалась.
+        """
         note = self.current
         if note is None or not note.modified:
-            return
-        self.save_note(note)
+            return True, None
+        return self.save_note(note)
 
     def _write_file(self, path, text):
+        """Атомарная запись файла: tmp рядом с целью → fsync → replace.
+
+        При сбое старый файл остаётся цел, временный удаляется.
+        В C аналог — g_file_set_contents() (tmp + rename).
+        """
+        directory = os.path.dirname(path)
+        tmp = f"{path}.tmp-{os.getpid()}"
         try:
-            with open(path, "w", encoding="utf-8") as fh:
+            if directory:
+                os.makedirs(directory, exist_ok=True)
+            with open(tmp, "w", encoding="utf-8") as fh:
                 fh.write(text)
-            return True
+                fh.flush()
+                os.fsync(fh.fileno())
+            os.replace(tmp, path)
+            return True, None
         except OSError as exc:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
             print(f"Не удалось сохранить {path}: {exc}", file=sys.stderr)
-            return False
+            return False, str(exc)
 
     def save_note(self, note):
         """Одна точка записи заметки. Строка списка обновляется сама:
-        NoteRow связан с сигналами notify::title/notify::snippet."""
-        if not self._write_file(os.path.join(notes_dir(), note.filename), note.text):
-            return False
+        NoteRow связан с сигналами notify::title/notify::snippet.
+
+        Возвращает (ok, error).
+        """
+        ok, error = self._write_file(
+            os.path.join(notes_dir(), note.filename), note.text
+        )
+        if not ok:
+            return False, error
         note.title = derive_title(note.text)
         note.snippet = derive_snippet(note.text)
         note.modified = False
-        return True
+        return True, None
 
     def on_buffer_changed(self, buf):
         if self.loading or self.current is None:
